@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, Computer, Download, File, FileText, Folder, FolderOpen, FolderPlus, HardDrive, House, Monitor, type LucideIcon } from "lucide-react";
 import { get, post } from "../lib/api";
@@ -24,29 +24,46 @@ function KindIcon({ kind, className }: { kind: Kind; className: string }) {
 
 /**
  * Browse the folders of the PC the panel runs on (a web page can't open the PC's own folder dialog).
- * mode "folder" picks the current folder; mode "file" picks a file (optionally only `ext`, e.g. ".exe").
+ * mode "folder" picks the current folder; mode "file" picks one file; mode "files" picks multiple files
+ * (optionally only `ext`, e.g. ".exe" or ".sql").
  */
-export function PathBrowser({ start, mode = "folder", ext, title, onPick, onClose }: {
+export function PathBrowser({ start, mode = "folder", ext, title, existing, onPick, onPickMany, onClose }: {
   start: string;
-  mode?: "folder" | "file";
+  mode?: "folder" | "file" | "files";
   ext?: string;
   title?: string;
-  onPick: (path: string) => void;
+  existing?: string[];
+  onPick?: (path: string) => void;
+  onPickMany?: (paths: string[]) => void;
   onClose: () => void;
 }) {
+  const isFiles = mode === "files";
+  const showFiles = mode === "file" || isFiles;
   const [listing, setListing] = useState<Listing | null>(null);
+  const [pathInput, setPathInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [file, setFile] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [newName, setNewName] = useState<string | null>(null);
+  const lastClickedIdx = useRef<number | null>(null);
 
-  const open = useCallback(async (path: string, fallback = true) => {
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const existingSet = useMemo(() => new Set((existing ?? []).map((p) => p.toLowerCase())), [existing]);
+  const folderFiles = useMemo(() => (listing?.entries ?? []).filter((e) => !e.dir).map((e) => e.path), [listing]);
+  const allFolderSelected = folderFiles.length > 0 && folderFiles.every((p) => selectedSet.has(p));
+
+  const open = useCallback(async (rawPath: string, fallback = true) => {
+    const path = rawPath.trim().replace(/^"+|"+$/g, "");
     setLoading(true);
     setError(null);
     setFile(null);
+    lastClickedIdx.current = null;
     try {
-      const q = `path=${encodeURIComponent(path)}${mode === "file" ? `&files=true&ext=${encodeURIComponent(ext ?? "")}` : ""}`;
-      setListing(await get<Listing>(`/api/fs/list?${q}`));
+      const q = `path=${encodeURIComponent(path)}${showFiles ? `&files=true&ext=${encodeURIComponent(ext ?? "")}` : ""}`;
+      const res = await get<Listing>(`/api/fs/list?${q}`);
+      setListing(res);
+      setPathInput(res.path);
     } catch (e) {
       // A typed path that doesn't exist yet: show its nearest existing parent, else the drives.
       const parent = path.replace(/[\\/][^\\/]*[\\/]?$/, "");
@@ -56,7 +73,7 @@ export function PathBrowser({ start, mode = "folder", ext, title, onPick, onClos
     } finally {
       setLoading(false);
     }
-  }, [mode, ext]);
+  }, [showFiles, ext]);
 
   useEffect(() => {
     open(start.trim());
@@ -73,25 +90,66 @@ export function PathBrowser({ start, mode = "folder", ext, title, onPick, onClos
     }
   };
 
+  const toggleFile = (path: string, e: MouseEvent) => {
+    const idx = folderFiles.indexOf(path);
+    if (e.shiftKey && lastClickedIdx.current !== null && idx !== -1) {
+      const [lo, hi] = lastClickedIdx.current < idx ? [lastClickedIdx.current, idx] : [idx, lastClickedIdx.current];
+      const range = folderFiles.slice(lo, hi + 1);
+      setSelected((prev) => {
+        const set = new Set(prev);
+        for (const p of range) set.add(p);
+        return [...set];
+      });
+    } else {
+      setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]));
+    }
+    if (idx !== -1) lastClickedIdx.current = idx;
+  };
+
+  const toggleAllFolder = () => {
+    if (allFolderSelected) {
+      const inFolder = new Set(folderFiles);
+      setSelected((prev) => prev.filter((p) => !inFolder.has(p)));
+    } else {
+      setSelected((prev) => {
+        const set = new Set(prev);
+        for (const p of folderFiles) set.add(p);
+        return [...set];
+      });
+    }
+  };
+
   const atDrives = listing?.path === "";
   return (
     <Modal
       open
       wide
-      title={title ?? (mode === "file" ? "Choose a file" : "Choose a folder")}
+      title={title ?? (isFiles ? "Choose files" : mode === "file" ? "Choose a file" : "Choose a folder")}
       onClose={onClose}
       footer={
         <>
-          {listing?.path && newName === null && (
+          {listing?.path && newName === null && !isFiles && (
             <Button variant="ghost" className="mr-auto" icon={<FolderPlus className="size-4" />} onClick={() => setNewName("")}>New folder</Button>
+          )}
+          {isFiles && (
+            <div className="mr-auto flex items-center gap-2 text-xs text-muted">
+              <span>{selected.length} selected</span>
+              {selected.length > 0 && (
+                <Button size="sm" variant="ghost" onClick={() => setSelected([])}>Clear</Button>
+              )}
+            </div>
           )}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           {mode === "folder" ? (
-            <Button variant="primary" icon={<FolderOpen className="size-4" />} disabled={!listing?.path} onClick={() => listing && onPick(listing.path)}>
+            <Button variant="primary" icon={<FolderOpen className="size-4" />} disabled={!listing?.path} onClick={() => listing && onPick?.(listing.path)}>
               Select this folder
             </Button>
+          ) : isFiles ? (
+            <Button variant="primary" icon={<File className="size-4" />} disabled={selected.length === 0} onClick={() => onPickMany?.(selected)}>
+              {selected.length === 0 ? "Add files" : `Add ${selected.length} file${selected.length === 1 ? "" : "s"}`}
+            </Button>
           ) : (
-            <Button variant="primary" icon={<File className="size-4" />} disabled={!file} onClick={() => file && onPick(file)}>Select file</Button>
+            <Button variant="primary" icon={<File className="size-4" />} disabled={!file} onClick={() => file && onPick?.(file)}>Select file</Button>
           )}
         </>
       }
@@ -101,9 +159,27 @@ export function PathBrowser({ start, mode = "folder", ext, title, onPick, onClos
           onClick={() => listing && open(listing.parent ?? "", false)}>
           Up
         </Button>
-        <div className="min-w-0 flex-1 truncate rounded-md border border-line bg-card-2 px-3 py-1.5 font-mono text-xs" title={listing?.path}>
-          {atDrives ? "This PC" : listing?.path ?? "…"}
-        </div>
+        <Input
+          className="h-8 min-w-0 flex-1 font-mono text-xs"
+          value={pathInput}
+          placeholder="This PC — paste a folder path and press Enter"
+          title={pathInput || "This PC"}
+          onChange={(e) => setPathInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              open(pathInput, true);
+            }
+          }}
+        />
+        {pathInput.trim().replace(/^"+|"+$/g, "") !== (listing?.path ?? "") && (
+          <Button size="sm" onClick={() => open(pathInput, true)}>Go</Button>
+        )}
+        {isFiles && folderFiles.length > 0 && (
+          <Button size="sm" variant="ghost" onClick={toggleAllFolder}>
+            {allFolderSelected ? "Deselect folder" : `Select all (${folderFiles.length})`}
+          </Button>
+        )}
       </div>
       {listing && (
         <div className="flex flex-wrap gap-1">
@@ -127,20 +203,35 @@ export function PathBrowser({ start, mode = "folder", ext, title, onPick, onClos
         {loading && !listing ? (
           <div className="p-4"><Spinner /></div>
         ) : listing?.entries.length === 0 ? (
-          <p className="p-4 text-xs text-faint">{mode === "file" ? "No matching files or folders here." : "No folders here."}</p>
+          <p className="p-4 text-xs text-faint">{showFiles ? "No matching files or folders here." : "No folders here."}</p>
         ) : (
-          listing?.entries.map((e) => (
-            <button
-              key={e.path}
-              onClick={() => (e.dir ? open(e.path, false) : setFile(e.path))}
-              onDoubleClick={() => !e.dir && onPick(e.path)}
-              className={cx("flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left text-[13px] last:border-b-0 hover:bg-card-2",
-                file === e.path && "bg-accent-soft text-accent-text")}
-            >
-              {e.kind ? <KindIcon kind={e.kind} className="size-4 shrink-0 text-muted" /> : e.dir ? <Folder className="size-4 shrink-0 text-accent-text" /> : <File className="size-4 shrink-0 text-muted" />}
-              <span className="truncate">{e.name}</span>
-            </button>
-          ))
+          listing?.entries.map((e) => {
+            const isSelected = isFiles ? selectedSet.has(e.path) : file === e.path;
+            const isQueued = isFiles && !e.dir && existingSet.has(e.path.toLowerCase());
+            return (
+              <button
+                key={e.path}
+                type="button"
+                onClick={(ev) => (e.dir ? open(e.path, false) : isFiles ? toggleFile(e.path, ev) : setFile(e.path))}
+                onDoubleClick={() => !e.dir && !isFiles && onPick?.(e.path)}
+                className={cx("flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left text-[13px] last:border-b-0 hover:bg-card-2",
+                  isSelected && "bg-accent-soft text-accent-text")}
+              >
+                {isFiles && !e.dir && (
+                  <input
+                    type="checkbox"
+                    readOnly
+                    tabIndex={-1}
+                    checked={isSelected}
+                    className="pointer-events-none size-4 shrink-0 accent-[var(--accent)]"
+                  />
+                )}
+                {e.kind ? <KindIcon kind={e.kind} className="size-4 shrink-0 text-muted" /> : e.dir ? <Folder className="size-4 shrink-0 text-accent-text" /> : <File className="size-4 shrink-0 text-muted" />}
+                <span className="truncate">{e.name}</span>
+                {isQueued && <span className="ml-auto shrink-0 text-[11px] text-faint">in list</span>}
+              </button>
+            );
+          })
         )}
       </div>
     </Modal>

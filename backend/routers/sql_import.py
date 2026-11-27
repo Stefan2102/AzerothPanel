@@ -1,4 +1,4 @@
-"""Database -> Import SQL: run an .sql file (picked with the panel's file browser) against one database."""
+"""Database -> Import SQL: run one or more .sql files (picked with the panel's file browser) against one database."""
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,7 +17,8 @@ router = APIRouter(prefix="/api/sql-import", tags=["database"], dependencies=[De
 
 class ImportBody(BaseModel):
     database: str = Field(min_length=1, max_length=40)     # key: auth | characters | world | playerbots
-    file: str = Field(min_length=3, max_length=500)
+    files: list[str] = Field(default_factory=list)
+    file: str | None = Field(default=None, min_length=3, max_length=500)
     force: bool = False                                      # continue after errors (mysql --force)
     backup: bool = False                                     # dump the database first
 
@@ -37,21 +38,28 @@ async def run(body: ImportBody, request: Request, cfg: ServerConfig = Depends(ge
     info = cfg.databases.get(body.database)
     if info is None:
         raise HTTPException(status_code=404, detail="Unknown database.")
+    raw_files = body.files or ([body.file] if body.file else [])
     try:
-        file = await asyncio.to_thread(sql_import.check_file, body.file)
+        files = await asyncio.to_thread(sql_import.check_files, raw_files)
     except jobs.JobError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     settings: Settings = request.app.state.settings
     store = slot(request).store
-    job_id = store.new_job(type="import", database=info.database, file=str(file), force=body.force, backup=body.backup,
-                           world_running=manager.services["world"].is_up(), step=None, progress=0, detail=None)
-    job = sql_import.ImportJob(info, settings.mysql_path, file, body.force, body.backup,
+    job_id = store.new_job(type="import", database=info.database, file=str(files[0]), files=[str(f) for f in files],
+                           force=body.force, backup=body.backup, world_running=manager.services["world"].is_up(),
+                           step=None, progress=0, detail=None)
+    job = sql_import.ImportJob(info, settings.mysql_path, files, body.force, body.backup,
                                lambda line: store.log(job_id, line), lambda state: store.update_job(job_id, save=False, **state))
 
     async def work(_log):
         return await asyncio.to_thread(job.run_sync)
 
     slot(request).start(job_id, job, work)
-    audit.record(request, "db.import", f"job #{job_id}: {file} -> {info.database}"
+    if len(files) == 1:
+        what = str(files[0])
+    else:
+        preview = ", ".join(f.name for f in files[:3]) + (", ..." if len(files) > 3 else "")
+        what = f"{len(files)} files ({preview})"
+    audit.record(request, "db.import", f"job #{job_id}: {what} -> {info.database}"
                  f"{', backup first' if body.backup else ''}{', continue after errors' if body.force else ''}", "WARN")
     return {"job_id": job_id}
