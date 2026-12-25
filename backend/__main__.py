@@ -3,6 +3,7 @@
   python -m backend start   start the panel in the background (if needed) and open the browser
   python -m backend stop    safely stop the servers the panel started, then the panel
   python -m backend run     run the panel in the foreground (used by `start`)
+  python -m backend running exit code 3 while the panel runs (used by install.bat and clean.bat)
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from pathlib import Path
 
 import psutil
 
@@ -35,11 +37,24 @@ def _healthy() -> bool:
         return False
 
 
+def _panel_process() -> psutil.Process | None:
+    """The panel's process from the PID file, also while it is still stopping its servers and no longer answers.
+    After a crash the file stays, and Windows may give its number to another program."""
+    try:
+        proc = psutil.Process(int(PANEL_PID_FILE.read_text()))
+        if proc.cmdline()[1:] == ["-m", "backend", "run"] and Path(proc.cwd()) == ROOT_DIR:
+            return proc
+    except (OSError, ValueError, psutil.Error):
+        pass
+    return None
+
+
 def run() -> int:
     import asyncio
 
     import uvicorn
 
+    from . import security
     from .app import create_app
     from .services import audit, tls
     from .services.conpty import enable_ctrl_c_for_children
@@ -57,7 +72,12 @@ def run() -> int:
 
     # Remote listener (HTTPS on all interfaces), only when switched on in Settings.
     app.state.remote_active = None
-    if settings.remote_enabled:
+    if settings.remote_enabled and security.default_password_in_use():
+        # The account was reset (data\auth.json deleted): anyone in the network could sign in as admin / admin.
+        msg = "remote access not started: the panel still has the default password. Change it, then restart the panel"
+        print(msg, flush=True)
+        audit.write("remote.error", msg, "ERROR", "panel")
+    elif settings.remote_enabled:
         try:
             cert, key = tls.paths(settings)
             tls.validate(cert, key)
@@ -98,12 +118,25 @@ def run() -> int:
     except KeyboardInterrupt:
         pass                                # Ctrl+C in a foreground run; servers were stopped already
     finally:
-        PANEL_PID_FILE.unlink(missing_ok=True)
+        if PANEL_PID_FILE.is_file() and PANEL_PID_FILE.read_text() == str(os.getpid()):
+            PANEL_PID_FILE.unlink()
     print("AzerothPanel stopped.", flush=True)
     return 0
 
 
+def _wait_while_silent(proc: psutil.Process, message: str) -> None:
+    """Wait until this panel answers (it was starting) or has ended (it was stopping)."""
+    said = False
+    while proc.is_running() and not _healthy():
+        if not said:
+            print(message, flush=True)
+            said = True
+        time.sleep(0.5)
+
+
 def start() -> int:
+    if not _healthy() and (old := _panel_process()):
+        _wait_while_silent(old, "The panel is still stopping its servers. It starts again after that...")
     if not _healthy():
         ensure_dirs()
         log = PANEL_LOG_FILE.open("ab")
@@ -132,9 +165,15 @@ def start() -> int:
 
 
 def stop() -> int:
+    proc = _panel_process()
     if not _healthy():
-        print("The panel is not running.")
-        return 0
+        if proc is None:
+            print("The panel is not running.")
+            return 0
+        _wait_while_silent(proc, "The panel is already stopping its servers. Waiting until it has finished...")
+        if not proc.is_running():
+            print("Panel stopped.")
+            return 0
     token = read_control_token() or ""
     req = urllib.request.Request(_url("/api/control/shutdown"), method="POST", headers={"X-Control-Token": token})
     try:
@@ -143,19 +182,22 @@ def stop() -> int:
         print(f"Could not ask the panel to stop: {exc}", file=sys.stderr)
         return 1
     print("Stopping servers safely (worldserver -> authserver -> MySQL), then the panel...")
+    print(f"A running backup, restore or SQL import finishes first. {PANEL_LOG_FILE} shows what the panel waits for.", flush=True)
     # The HTTP port closes first; the process exits only after every server has shut down.
-    try:
-        pid = int(PANEL_PID_FILE.read_text())
-        psutil.Process(pid).wait()
-    except (OSError, ValueError, psutil.NoSuchProcess):
-        pass
+    if proc:
+        proc.wait()
     print("Panel stopped.")
     return 0
 
 
+def running() -> int:
+    """For install.bat and clean.bat: exit code 3 while the panel's process exists."""
+    return 3 if _panel_process() else 0
+
+
 def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else "start"
-    commands = {"run": run, "start": start, "stop": stop}
+    commands = {"run": run, "start": start, "stop": stop, "running": running}
     if command not in commands:
         print(__doc__)
         return 2

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from .. import security
 from ..services import audit, jobs, modules, toolchain
+from ..services.source import without_login
 from .job_routes import add_job_routes
 
 router = APIRouter(prefix="/api/modules", tags=["modules"], dependencies=[Depends(security.require_session)])
@@ -108,7 +109,7 @@ async def install_url(body: UrlBody, request: Request):
     except jobs.JobError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     job_id = await _start(request, "install", name, url)
-    audit.record(request, "modules.install", f"job #{job_id}: {url}")
+    audit.record(request, "modules.install", f"job #{job_id}: {without_login(url)}")
     return {"job_id": job_id}
 
 

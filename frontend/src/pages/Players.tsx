@@ -310,7 +310,8 @@ export function Players() {
 
   const announce = async () => {
     try {
-      await post("/api/players/action", { action: "announce", params: { message } });
+      const r = await post<CommandResult>("/api/players/action", { action: "announce", params: { message } });
+      if (!r.ok) throw new Error(r.output || "The worldserver refused the command.");
       toast({ tone: "ok", title: "Announcement sent" });
       setMessage("");
     } catch (e) {

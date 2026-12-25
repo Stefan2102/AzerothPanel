@@ -73,6 +73,7 @@ Sidebar: Build & Deploy -> **Data Extraction**. Worldserver reads `dbc`, `maps`,
 - **Refused while:**
   - worldserver runs (data folders get replaced; checked again right before the swap);
   - a build runs (extract only, since the tools may be replaced);
+  - a restore runs (extract only);
   - another data job runs.
 
   Deploying is refused while a data job runs.

@@ -114,6 +114,8 @@ async def extract(body: ExtractBody, request: Request, cfg: ServerConfig = Depen
         raise HTTPException(status_code=409, detail="Stop Worldserver first; its data folders get replaced.")
     if request.app.state.build_slot.busy():
         raise HTTPException(status_code=409, detail="A build is running; the extractor tools may be replaced. Try again after it.")
+    if (backup := request.app.state.backup_slot.running()) and backup["type"] == "restore":
+        raise HTTPException(status_code=409, detail="A restore is running. Extract after it has finished.")
     _check_free(request)
     new = replace(settings, client_dir=str(client))
     save_settings(new)

@@ -4,7 +4,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import security
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/build", tags=["build"], dependencies=[Depends(se
 PATH_FIELDS = {"cmake": "cmake_exe", "vs": "vs_instance", "boost": "boost_dir", "openssl": "openssl_dir",
                "mysql": "mysql_dir"}
 # Jobs that use the MySQL folder (its tools or the running server); its folder can't change while one runs.
-MYSQL_JOB_SLOTS = ("dbsetup_slot", "sqlimport_slot")
+MYSQL_JOB_SLOTS = ("dbsetup_slot", "sqlimport_slot", "backup_slot")
 
 
 class PathBody(BaseModel):
@@ -102,8 +102,7 @@ def _mysql_in_use(request: Request, manager: ServerManager) -> str | None:
     """Why the MySQL folder can't change now, or None."""
     if manager.services["mysql"].proc is not None:
         return "Stop MySQL on Server Control first (it runs from the current folder)."
-    backup_task = getattr(request.app.state, "backup_task", None)
-    if any(getattr(request.app.state, name).busy() for name in MYSQL_JOB_SLOTS) or (backup_task and not backup_task.done()):
+    if any(getattr(request.app.state, name).busy() for name in MYSQL_JOB_SLOTS):
         return "Wait until the running database setup, SQL import, backup or restore has finished."
     return None
 
@@ -143,6 +142,15 @@ def set_path(body: PathBody, request: Request, manager: ServerManager = Depends(
 
 # ---- jobs -------------------------------------------------------------------------------------------------
 
+def _deploy_blocked(app: FastAPI) -> str | None:
+    """Another job that uses the server files, or None."""
+    if app.state.backup_slot.busy():
+        return "A backup or restore is running"
+    if app.state.data_slot.busy():
+        return "Client data is being downloaded or extracted"
+    return None
+
+
 async def _start(request: Request, manager: ServerManager, steps: list[str], options: dict, kind: str) -> int:
     plan, problems, _ = await asyncio.to_thread(build.resolve, request.app.state.settings, steps == ["deploy"])
     if plan is None:
@@ -155,17 +163,15 @@ async def _start(request: Request, manager: ServerManager, steps: list[str], opt
         raise HTTPException(status_code=409, detail="The source is being cloned; build after it.")
     if options["config"] not in build.CONFIGS:
         raise HTTPException(status_code=422, detail="Unknown build configuration.")
-    backup_task = getattr(request.app.state, "backup_task", None)
-    if "deploy" in steps and backup_task is not None and not backup_task.done():
-        raise HTTPException(status_code=409, detail="A backup or restore is running; deploy after it has finished.")
-    if "deploy" in steps and request.app.state.data_slot.busy():
-        raise HTTPException(status_code=409, detail="Client data is being downloaded or extracted; deploy after it has finished.")
+    app = request.app
+    if "deploy" in steps and (reason := _deploy_blocked(app)):
+        raise HTTPException(status_code=409, detail=f"{reason}. Deploy after it has finished.")
     st = slot(request).store
     job_id = st.new_job(type=kind, options=options, step=None, progress=0, projects_done=0, projects_total=0,
                         files_done=0, files_total=0, warnings=0, errors=0, deployed=False, duration=None)
     job = build.BuildJob(plan, options, steps, lambda line: st.log(job_id, line),
                          lambda state: st.update_job(job_id, save=False, **state),
-                         lambda: build.running_servers(manager))
+                         lambda: build.running_servers(manager), lambda: _deploy_blocked(app))
 
     async def work(_log):
         return await job.run()
@@ -218,6 +224,8 @@ async def pull(request: Request):
         raise HTTPException(status_code=409, detail="The source folder is not a git checkout, so it can't be pulled.")
     if request.app.state.modules_slot.busy():
         raise HTTPException(status_code=409, detail="A module is being installed, updated or removed; pull after it.")
+    if request.app.state.source_slot.busy():
+        raise HTTPException(status_code=409, detail="The source is being cloned; pull after it.")
     if _busy(request):
         raise HTTPException(status_code=409, detail="A build is already running.")
     st = slot(request).store

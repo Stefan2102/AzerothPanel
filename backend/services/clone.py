@@ -15,6 +15,7 @@ from typing import Callable
 from ..paths import DATA_DIR
 from .jobs import JobError, JobStore, LogFn, ProcessRunner, git_progress
 from .modules import remove_tree
+from .source import without_login
 
 PRESETS = [
     {"key": "official", "label": "AzerothCore (official)", "url": "https://github.com/azerothcore/azerothcore-wotlk.git",
@@ -63,7 +64,7 @@ def remote_branches(git: str, url: str) -> dict:
         raise JobError("The repository didn't answer within 45 seconds.") from exc
     if proc.returncode != 0:
         msg = proc.stderr.decode(errors="replace").strip().splitlines()
-        raise JobError(f"Couldn't read that repository: {msg[-1] if msg else 'unknown error'}")
+        raise JobError(f"Couldn't read that repository: {without_login(msg[-1]) if msg else 'unknown error'}")
     out = proc.stdout.decode(errors="replace")
     m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", out, re.M)
     branches = sorted(set(re.findall(r"\trefs/heads/(\S+)$", out, re.M)), key=str.lower)
@@ -74,7 +75,8 @@ class CloneJob:
     def __init__(self, git: Path, url: str, branch: str, target: Path, modules: list[dict],
                  log: LogFn, progress: Callable[[dict], None]) -> None:
         self.git, self.url, self.branch, self.target, self.modules = git, url, branch, target, modules
-        self.log, self._progress = log, progress
+        self.log = lambda line: log(without_login(line))      # a private repository's URL can hold a token
+        self._progress = progress
         self.runner = ProcessRunner()
         self.state = {"step": None, "progress": 0, "detail": None}
 

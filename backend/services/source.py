@@ -2,8 +2,16 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
+
+_LOGIN = re.compile(r"(\w+://)[^/@\s]+@")
+
+
+def without_login(text: str) -> str:
+    """The text with the login of every URL in it hidden (https://user:token@host -> https://***@host)."""
+    return _LOGIN.sub(r"\1***@", text)
 
 
 def git(git_exe: str, repo: Path, *args: str, timeout: float = 15) -> str | None:
@@ -25,7 +33,7 @@ def revision(git_exe: str | None, repo: Path) -> dict:
     changes = git(git_exe, repo, "status", "--porcelain", "--untracked-files=no")
     return {
         "git": True, "branch": branch, "commit": commit, "date": date, "subject": subject,
-        "remote": git(git_exe, repo, "config", "--get", "remote.origin.url"),
+        "remote": without_login(git(git_exe, repo, "config", "--get", "remote.origin.url") or "") or None,
         "dirty": bool(changes) if changes is not None else None,
     }
 

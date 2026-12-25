@@ -1,4 +1,4 @@
-"""Config Files -> "Paths for this setup": the values the panel keeps in the server configs."""
+"""Config Files -> Setup: the values the panel keeps in the server configs."""
 import asyncio
 from dataclasses import replace
 

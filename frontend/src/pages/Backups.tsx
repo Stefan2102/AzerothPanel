@@ -414,7 +414,7 @@ function RestoreModal({ job, onClose, onStarted }: { job: Job; onClose: () => vo
 
   const items = [
     { key: "configs" as const, label: "Restore Config Files", desc: "Overwrites .conf files (current ones kept as .bak)" },
-    { key: "databases" as const, label: "Restore Databases", desc: "Reimports the SQL dumps" },
+    { key: "databases" as const, label: "Restore Databases", desc: "Replaces the databases. Tables that are not in the backup are deleted." },
     { key: "binaries" as const, label: "Restore Server Binaries", desc: "Overwrites files in the server folder" },
   ].filter((i) => job.include[i.key]);
 

@@ -159,6 +159,11 @@ function ConfigCard({ tc, running, onStarted }: { tc: Toolchain; running: boolea
           <Check checked={o.clean} onChange={(v) => set("clean", v)} label="Clean build" hint="Deletes the build folder first (much slower)" />
           <Check checked={o.deploy} onChange={(v) => set("deploy", v)} label="Deploy when done" hint="Install into the server folder (servers must be stopped)" />
         </div>
+        {o.deploy && (
+          <p className="text-xs text-muted">
+            If the new version changes a config template, deploy replaces that config with the new template and keeps no copy of your old file. The build log says when this happens.
+          </p>
+        )}
         {!tc.ready && (
           <Callout tone="bad">
             <div className="space-y-1">{tc.problems.map((p, i) => <div key={i}>{p}</div>)}</div>

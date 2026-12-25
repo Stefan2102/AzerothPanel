@@ -74,7 +74,7 @@ export function SourceSetup() {
   const loadBranches = async () => {
     setBranches({ list: [], error: null, loading: true });
     try {
-      const r = await get<{ default: string | null; branches: string[] }>(`/api/source/branches?url=${encodeURIComponent(url.trim())}`);
+      const r = await post<{ default: string | null; branches: string[] }>("/api/source/branches", { url: url.trim() });
       setBranches({ list: r.branches, error: null, loading: false });
       if (!r.branches.includes(branch) && r.default) setBranch(r.default);
     } catch (e) {

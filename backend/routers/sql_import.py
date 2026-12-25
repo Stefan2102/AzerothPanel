@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from .. import security
 from ..acconf import ServerConfig
-from ..deps import get_config, get_manager
+from ..deps import get_config, get_manager, refuse_during_database_job
 from ..services import audit, jobs, sql_import
 from ..services.server_manager import ServerManager
 from ..settings import Settings
@@ -43,6 +43,9 @@ async def run(body: ImportBody, request: Request, cfg: ServerConfig = Depends(ge
         files = await asyncio.to_thread(sql_import.check_files, raw_files)
     except jobs.JobError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if slot(request).busy():          # again: another request may have started one during the file check
+        raise HTTPException(status_code=409, detail="An import is already running.")
+    refuse_during_database_job(request)
     settings: Settings = request.app.state.settings
     store = slot(request).store
     job_id = store.new_job(type="import", database=info.database, file=str(files[0]), files=[str(f) for f in files],

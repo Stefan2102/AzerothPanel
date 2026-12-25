@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..paths import BUILD_LOG_DIR, BUILD_STATE_FILE
+from ..paths import BUILD_LOG_DIR, BUILD_STATE_FILE, DATA_DIR
 from ..settings import Settings
 from . import pe, source as source_info, toolchain
 from .jobs import JobError, JobStore, LogFn, ProcessRunner
@@ -28,6 +29,7 @@ CONFIGS = ("RelWithDebInfo", "Release", "Debug")
 # Always built: both servers (APPS_BUILD) and all compiler warnings (WITH_WARNINGS).
 FIXED_OPTIONS = {"APPS_BUILD": "all", "WITH_WARNINGS": "ON"}
 CHOICES = ("TOOLS_BUILD", "SCRIPTS", "MODULES")       # CMake options offered on the Compilation page
+TEMPLATES_FILE = DATA_DIR / "deploy-templates.json"        # exists only during a deploy, or after a failed one
 # Environment variables that would let CMake pick a different Boost/OpenSSL/MySQL than the chosen one.
 _STRAY_ENV = {"BOOST_ROOT", "BOOSTROOT", "BOOST_INCLUDEDIR", "BOOST_LIBRARYDIR", "OPENSSL_ROOT_DIR", "MYSQL_ROOT_DIR"}
 # Cache entries that may not change between configures of one build folder.
@@ -114,6 +116,20 @@ def dist_hashes(install: Path) -> dict[str, str]:
     if not folder.is_dir():
         return {}
     return {os.path.normcase(str(f)): hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.rglob("*.conf.dist")}
+
+
+def templates_before(install: Path) -> dict[str, str]:
+    """dist_hashes() from before this deploy. They are written down until a deploy succeeds: one that fails halfway has
+    already copied the new templates, and the next one must still see that they changed."""
+    try:
+        note = json.loads(TEMPLATES_FILE.read_text(encoding="utf-8"))
+        if note["install"] == str(install):
+            return note["hashes"]
+    except (OSError, ValueError, KeyError):
+        pass
+    hashes = dist_hashes(install)
+    TEMPLATES_FILE.write_text(json.dumps({"install": str(install), "hashes": hashes}), encoding="utf-8")
+    return hashes
 
 
 def sync_configs(plan: "Plan", installed: list[Path], before: dict[str, str], log: LogFn) -> list[str]:
@@ -279,10 +295,12 @@ class BuildJob:
     """One build/deploy run. `progress` receives {step, progress, projects_/files_ done/total, warnings, errors}."""
 
     def __init__(self, plan: Plan, options: dict, steps: list[str], log: LogFn,
-                 progress: Callable[[dict], None], running_servers: Callable[[], list[str]]) -> None:
+                 progress: Callable[[dict], None], running_servers: Callable[[], list[str]],
+                 blocked: Callable[[], str | None]) -> None:
+        """blocked: why another job doesn't allow a deploy right now, or None."""
         self.plan, self.opts, self.steps = plan, options, steps
         self.log, self._progress = log, progress
-        self.running_servers = running_servers
+        self.running_servers, self.blocked = running_servers, blocked
         self.runner = ProcessRunner()
         self.state = {"step": None, "progress": 0, "projects_done": 0, "projects_total": 0, "files_done": 0,
                       "files_total": 0, "warnings": 0, "errors": 0}
@@ -396,8 +414,12 @@ class BuildJob:
         if not self.state["projects_total"]:
             projects, files = await asyncio.to_thread(count_work, plan.build)
             self._set(projects_total=projects, files_total=files)
-        args = [str(plan.cmake), "--build", str(plan.build), "--config", self.opts["config"],
-                "--parallel", str(self.opts["jobs"]), "--", "/nodeReuse:false", "/nologo", "/v:minimal"]
+        # --parallel only limits how many projects build at once. The core compiles with /MP, so each of them would start
+        # a compiler per CPU thread. These properties make all projects share one limit.
+        jobs = str(self.opts["jobs"])
+        args = [str(plan.cmake), "--build", str(plan.build), "--config", self.opts["config"], "--parallel", jobs,
+                "--", "/nodeReuse:false", "/nologo", "/v:minimal",
+                "/p:UseMultiToolTask=true", "/p:EnforceProcessCountAcrossBuilds=true", f"/p:CL_MPCount={jobs}"]
         if await self._exec(args, track=True) != 0:
             raise JobError(f"Compiling failed with {len(self._errors)} error(s). The lines marked as errors in the log say why.")
 
@@ -409,11 +431,15 @@ class BuildJob:
         if running:
             self.log(f"[WARN] Not deployed: {' and '.join(running)} still running. Stop the servers and click Deploy only.")
             return False
+        if reason := self.blocked():              # it may have started while this build was compiling
+            self.log(f"[WARN] Not deployed. {reason}. Click Deploy only after it has finished.")
+            return False
         # Remember the config templates as they are now, to see which ones this update changes.
-        self._dists_before = await asyncio.to_thread(dist_hashes, plan.install)
+        self._dists_before = await asyncio.to_thread(templates_before, plan.install)
         if await self._exec([str(plan.cmake), "--install", str(plan.build), "--config", self.opts["config"]]) != 0:
             raise JobError("cmake --install failed.")
         await asyncio.to_thread(self._finish_deploy)
+        TEMPLATES_FILE.unlink(missing_ok=True)
         return True
 
     def _finish_deploy(self) -> None:
@@ -441,7 +467,8 @@ class PullJob:
     """Update the core source: `git pull --ff-only`, then list the commits it brought in."""
 
     def __init__(self, git: Path, source: Path, log: LogFn, progress: Callable[[dict], None]) -> None:
-        self.git, self.source, self.log, self._progress = git, source, log, progress
+        self.git, self.source, self._progress = git, source, progress
+        self.log = lambda line: log(source_info.without_login(line))      # git can print the URL with a token
         self.runner = ProcessRunner()
 
     def cancel(self) -> None:

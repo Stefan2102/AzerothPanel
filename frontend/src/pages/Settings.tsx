@@ -66,7 +66,7 @@ function Section({ title, description, badge, footer, children }: {
   children: ReactNode;
 }) {
   return (
-    <section className="grid gap-4 border-b border-line py-8 first:pt-2 last:border-b-0 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10">
+    <section className="grid items-start gap-4 border-b border-line py-8 first:pt-2 last:border-b-0 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-10">
       <div>
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">{title}</h2>

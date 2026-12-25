@@ -14,6 +14,9 @@ interface SetupStatus {
   port: number | null;
   host: string | null;
   initialised: boolean;
+  data_dir: string | null;
+  /** my.ini names another data folder and no databases are there. */
+  data_problem: string | null;
   databases: { name: string; reason: string }[];
   busy: boolean;
 }
@@ -58,8 +61,9 @@ export function DatabaseSetup() {
   // Why the button is disabled, first reason only (null: it can run).
   const blocked = !s.mysql_dir ? "Choose the MySQL folder under Requirements first."
     : !s.found ? "Choose the MySQL folder under Requirements again."
-    : s.busy ? "A database setup is already running."
+    : s.busy || status?.dbsetup ? "A database setup is already running."
     : !s.databases.length ? "No databases to create yet: clone the source first."
+    : s.data_problem ? s.data_problem
     : s.initialised ? null
     : mysqlRunning ? "Stop MySQL on Server Control first."
     : !form.host.trim() ? "Enter an IP address."
@@ -101,19 +105,19 @@ export function DatabaseSetup() {
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
             <span>Folder <span className="font-mono text-text">{s.mysql_dir}</span></span>
             <span>MySQL <span className="text-text">{s.version ?? "?"}</span></span>
-            <span>my.ini: <span className="text-text">{s.my_ini ? `present (port ${s.port ?? "?"})${s.initialised ? "" : ", rewritten by setup"}` : "will be written"}</span></span>
-            <span>Data folder: <span className="text-text">{s.initialised ? "initialised" : "empty"}</span></span>
+            <span>my.ini: <span className="text-text">{s.my_ini ? `present (port ${s.port ?? "?"})${s.initialised ? "" : ", replaced by setup (a copy is kept)"}` : "will be written"}</span></span>
+            <span>Data folder: <span className="text-text">{s.data_problem ? `${s.data_dir}, no databases found` : s.initialised ? "initialised" : "empty"}</span></span>
           </div>
         )}
 
-        {s.found && !s.initialised && (
+        {s.found && !s.initialised && !s.data_problem && (
           <>
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Field label="IP address" hint={loopback ? "This PC only (recommended)" : "MySQL listens on this address"}>
                 <Input className="font-mono" value={form.host} placeholder="127.0.0.1"
                   onChange={(e) => { setAddressEdited(true); setForm({ ...form, host: e.target.value }); }} />
               </Field>
-              <Field label="Port" hint={s.my_ini ? "my.ini is rewritten with this port" : "Written into my.ini"}>
+              <Field label="Port" hint={s.my_ini ? "my.ini is replaced and gets this port" : "Written into my.ini"}>
                 <Input type="number" min={1} max={65535} value={form.port}
                   onChange={(e) => { setAddressEdited(true); setForm({ ...form, port: Number(e.target.value) }); }} />
               </Field>
@@ -126,7 +130,7 @@ export function DatabaseSetup() {
             </div>
             <p className="text-xs text-muted">
               The connection is remembered. The server configs are not changed here: after setup (and after deploy), put it into them on{" "}
-              <a className="underline" href="#/configs">Config Files</a> → Paths for this setup → Save &amp; apply.
+              <a className="underline" href="#/configs">Config Files</a> → Setup → Save &amp; apply.
             </p>
             <Callout tone="warn">
               <span className="flex items-start gap-1.5">
@@ -184,7 +188,7 @@ export function DatabaseSetup() {
               tone: "ok",
               text: job.add
                 ? "Done. Start MySQL on Server Control; the servers create the tables on their first start."
-                : "Database ready. Next: Config Files → Paths for this setup → Save & apply puts this account into the server configs. The servers create the tables on their first start.",
+                : "Database ready. Next: Config Files → Setup → Save & apply puts this account into the server configs. The servers create the tables on their first start.",
             })}
             invalidate={[["db-setup"], ["settings"], ["config-values"]]}
           />

@@ -125,7 +125,8 @@ class ModuleJob:
     def __init__(self, kind: str, git: Path | None, source: Path, log: LogFn,
                  progress: Callable[[dict], None], name: str | None = None, url: str | None = None) -> None:
         self.kind, self.git, self.source, self.name, self.url = kind, git, source, name, url
-        self.log, self._progress = log, progress
+        self.log = lambda line: log(source_info.without_login(line))      # a private repository's URL can hold a token
+        self._progress = progress
         self.runner = ProcessRunner()
 
     def cancel(self) -> None:

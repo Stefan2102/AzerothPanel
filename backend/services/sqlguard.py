@@ -6,8 +6,10 @@ where MySQL itself rejects any write.
 import re
 
 ALLOWED = {"select", "show", "describe", "desc", "explain", "with"}
-_COMMENTS = re.compile(r"/\*.*?\*/|--[^\n]*|#[^\n]*", re.S)
-_STRINGS = re.compile(r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"|`(?:[^`]|``)*`", re.S)
+_QUOTED = r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"|`(?:[^`]|``)*`"
+_STRINGS = re.compile(_QUOTED, re.S)
+# Quoted text comes first, so a # or -- inside it is no comment. For MySQL, -- needs a space or line end after it (5--3 is 8).
+_TOKENS = re.compile(rf"({_QUOTED})|/\*.*?\*/|--(?=\s|\Z)[^\n]*|#[^\n]*", re.S)
 _FORBIDDEN = re.compile(r"\b(into\s+(outfile|dumpfile)|for\s+update|lock\s+in\s+share\s+mode|sleep\s*\(|benchmark\s*\()", re.I)
 
 
@@ -17,7 +19,7 @@ class QueryRejected(ValueError):
 
 def check_readonly(sql: str) -> str:
     """Return the statement without a trailing semicolon, or raise QueryRejected."""
-    body = _COMMENTS.sub(" ", sql).strip()
+    body = _TOKENS.sub(lambda m: m.group(1) or " ", sql).strip()
     masked = _STRINGS.sub("''", body)
     masked = masked.rstrip().rstrip(";").rstrip()
     if not masked:

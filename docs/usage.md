@@ -2,20 +2,21 @@
 
 ## Requirements
 - Windows 10/11 (ConPTY is required)
-- Python 3.11+ and Node.js 20+ in `PATH` (only needed to build)
+- Python 3.12+ and Node.js 22.12+ (or 20.19+) in `PATH` (only needed to build)
 
 ## Scripts (repo root)
 | Script | Does |
 |---|---|
 | `install.bat` | Creates `.venv`, installs `requirements.txt`, `npm ci` + production build of the frontend. Pauses on success/failure. Refuses to run while the panel is running. |
 | `start.bat` | Starts the panel in the background (no console window) and opens `http://127.0.0.1:8090`. If it is already running it just opens the browser. |
-| `stop.bat` | Safely stops every server the panel started (world → auth → MySQL), then the panel. Waits until done. |
+| `stop.bat` | Safely stops every server the panel started (world → auth → MySQL), then the panel. A running backup, restore or SQL import finishes first. Waits until done. |
 | `clean.bat` | Removes `.venv`, `node_modules`, `dist`, `__pycache__`. Keeps `data` (settings, password) and `backups`. Refuses while the panel is running. |
 
 ## First run
 1. `start.bat` → sign in with **admin / admin** (created automatically on first start); the panel then asks
    for a new password (min. 8 characters) before anything else. Delete `data\auth.json` and restart the panel
-   to reset the account to admin / admin. Older installs keep their password; the username is `admin`.
+   to reset the account to admin / admin (remote access then stays off until you change the password and
+   restart the panel). Older installs keep their password; the username is `admin`.
 2. Setup (or Settings) → **AzerothCore folder** → choose one folder → **Save**. A new or empty folder is fine
    (it is created). Source, build and server have a fixed place inside it:
 
@@ -65,7 +66,8 @@
     Live progress log; one backup/restore at a time.
   - Job History: status, size, destination, contents; expand to see/delete archive files; delete the record;
     Restore (only while Worldserver and Authserver are stopped; MySQL must run for databases). Config
-    restores keep the current files as `<file>.<timestamp>.bak`.
+    restores keep the current files as `<file>.<timestamp>.bak`. A restored database replaces the current one:
+    tables that are not in the backup are deleted.
 - Config Files has three tabs:
   - **Setup:** DataDir, LogsDir, MySQLExecutable and the database connection for every config
     ([config-values.md](config-values.md)).
@@ -74,7 +76,8 @@
   - **Editor:** worldserver.conf, authserver.conf, `configs\modules\*.conf`. Ctrl+F opens a find/replace box
     (match case, whole word, regex; Enter / Shift+Enter, Escape; `components/FindWidget.tsx`, also in the SQL
     editor and the diff view). Save shows a diff first. A
-    "restart to apply" badge appears when a file is newer than the running server.
+    "restart to apply" badge appears when a file is newer than the running server. A value the panel can't use
+    (e.g. a port that isn't a number) is saved with a warning; most other pages don't work until it is corrected here.
   - No `.bak` copies are written for configs (user's choice).
 
 ## Build & Deploy
@@ -125,7 +128,7 @@ restart the panel (stop.bat, start.bat). Requirements and behaviour:
 - Windows Firewall may ask to allow Python. From the internet: forward the port on the router, or better use
   a VPN (Tailscale/WireGuard).
 - 5 wrong logins in 15 min lock that address for 15 min. Logs -> Panel Actions lists every action
-  (logins, starts/stops, GM commands, player actions, config saves, SQL queries, backups/restores, settings).
+  (logins, starts/stops, GM commands without their passwords, player actions, config saves, SQL queries, backups/restores, settings).
 
 ## Closing
 Closing the browser tab does nothing to the servers. The panel keeps running until `stop.bat` or

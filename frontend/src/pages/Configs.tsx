@@ -69,10 +69,11 @@ export function Configs() {
     if (!file) return;
     setSaving(true);
     try {
-      const r = await put<{ hash: string; restart_required: boolean }>(`/api/configs/${file.id}`, { content: draft, base_hash: file.hash });
+      const r = await put<{ hash: string; restart_required: boolean; warning: string | null }>(`/api/configs/${file.id}`, { content: draft, base_hash: file.hash });
       setFile({ ...file, content: draft, hash: r.hash, restart_required: r.restart_required });
       setReviewing(false);
-      toast({ tone: "ok", title: `${file.id} saved` });
+      if (r.warning) toast({ tone: "bad", title: `${file.id} saved, but it has a problem`, body: r.warning });
+      else toast({ tone: "ok", title: `${file.id} saved` });
       qc.invalidateQueries({ queryKey: ["configs"] });
     } catch (e) {
       toast({ tone: "bad", title: "Save failed", body: (e as Error).message });

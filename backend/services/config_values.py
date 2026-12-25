@@ -1,4 +1,4 @@
-r"""Values the panel keeps in the server configs (Config Files -> "Paths for this setup").
+r"""Values the panel keeps in the server configs (Config Files -> Setup).
 
 - Paths: DataDir, LogsDir and MySQLExecutable. Defaults: the data and logs folders in install\server and
   mysql.exe of the chosen MySQL folder (settings.mysql_dir); every value can be changed and is saved in

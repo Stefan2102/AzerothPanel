@@ -122,6 +122,22 @@ class LoginLimiter:
     def __init__(self) -> None:
         self._failures: dict[str, list[float]] = {}
         self._locked_until: dict[str, float] = {}
+        self._checking: dict[str, int] = {}      # passwords being checked right now
+
+    def begin(self, ip: str) -> bool:
+        """Before checking a password; end() must follow. False when the attempts being checked, all wrong,
+        would already lock this IP: without this, many guesses sent at once would all be checked."""
+        now = time.time()
+        recent = sum(now - t < self.WINDOW for t in self._failures.get(ip, []))
+        if recent + self._checking.get(ip, 0) >= self.MAX_FAILURES:
+            return False
+        self._checking[ip] = self._checking.get(ip, 0) + 1
+        return True
+
+    def end(self, ip: str) -> None:
+        self._checking[ip] -= 1
+        if not self._checking[ip]:
+            del self._checking[ip]
 
     def locked_for(self, ip: str) -> int:
         """Seconds this IP is still locked (0 = may try)."""

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import security
+from ..acconf import ConfigError
 from ..deps import get_config, get_manager
 from ..services import audit, commands, players
 from ..services.db import DbError
@@ -43,10 +44,11 @@ async def status(request: Request, manager: ServerManager = Depends(get_manager)
     except ValueError:
         cfg = None
     snap["commands"] = commands.availability(manager, cfg, settings)
-    # Running build / client-data / module jobs, for the header indicator.
+    # Running background jobs, for the header indicator (and the backup, for the shutdown dialog).
     for key, slot in (("build", request.app.state.build_slot), ("data", request.app.state.data_slot),
                       ("modules", request.app.state.modules_slot), ("source", request.app.state.source_slot),
-                      ("sqlimport", request.app.state.sqlimport_slot)):
+                      ("dbsetup", request.app.state.dbsetup_slot), ("sqlimport", request.app.state.sqlimport_slot),
+                      ("backup", request.app.state.backup_slot)):
         job = slot.running()
         snap[key] = {k: job.get(k) for k in ("id", "type", "step", "progress", "detail", "name")} if job else None
     if snap["configured"] and manager.services["mysql"].state != "starting":
@@ -55,7 +57,7 @@ async def status(request: Request, manager: ServerManager = Depends(get_manager)
             _counts_cache["at"] = now
             try:
                 _counts_cache["value"] = await players.counts(get_config(request))
-            except (DbError, HTTPException):
+            except (DbError, HTTPException, ConfigError):
                 _counts_cache["value"] = None
         snap["counts"] = _counts_cache["value"]
     return snap
@@ -112,7 +114,7 @@ async def stop_all(body: StopBody, request: Request, manager: ServerManager = De
 @router.post("/server/command")
 async def command(body: CommandBody, request: Request, manager: ServerManager = Depends(get_manager)):
     result = await commands.run_gm_command(manager, request.app.state.settings, body.command)
-    audit.record(request, "gm.command", f"{body.command.strip()} (via {result['via']}{'' if result['ok'] else ', failed'})")
+    audit.record(request, "gm.command", f"{commands.without_passwords(body.command)} (via {result['via']}{'' if result['ok'] else ', failed'})")
     return result
 
 

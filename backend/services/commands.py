@@ -25,8 +25,27 @@ def availability(manager: ServerManager, cfg: ServerConfig | None, settings: Set
     return {"available": via_soap or via_console, "soap": via_soap, "console": via_console}
 
 
+def without_passwords(command: str) -> str:
+    """The command as it may be logged: the passwords (and 2FA secrets) of the account commands are replaced by ***.
+    The core accepts shortened words ("acc cre" is "account create"), so prefixes count here too."""
+    words = command.strip().lstrip(".!").split()
+
+    def is_word(index: int, *names: str) -> bool:
+        return len(words) > index and any(n.startswith(words[index].lower()) for n in names)
+
+    keep = len(words)
+    if is_word(0, "account"):
+        if is_word(1, "create"):
+            keep = 3                            # account create <name>
+        elif is_word(1, "password", "email", "2fa"):
+            keep = 2                            # all take a password or a secret
+        elif is_word(1, "set") and is_word(2, "password", "2fa"):
+            keep = 4                            # account set password <name>
+    return " ".join(words[:keep] + ["***"] * (len(words) > keep))
+
+
 async def run_gm_command(manager: ServerManager, settings: Settings, command: str) -> dict:
-    command = command.strip().lstrip(".")
+    command = command.strip().lstrip(".!")         # the core accepts both in front of a command
     if not command:
         raise ServiceError("Empty command.")
     cfg = manager.config()

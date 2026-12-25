@@ -85,6 +85,10 @@ export interface Status {
   modules: { id: number; type: string; step: string | null; progress: number; name?: string | null; detail?: string | null } | null;
   /** The running source clone (Setup page), if any. */
   source: { id: number; type: string; step: string | null; progress: number } | null;
+  /** The running database setup (Setup page), if any. */
+  dbsetup: { id: number; type: string; step: string | null; progress: number; detail?: string | null } | null;
+  /** The running backup or restore (Backup & Restore page), if any. */
+  backup: { id: number; type: "backup" | "restore" } | null;
   /** The running SQL import (Database page), if any. */
   sqlimport: { id: number; type: string; step: string | null; progress: number; detail?: string | null } | null;
 }

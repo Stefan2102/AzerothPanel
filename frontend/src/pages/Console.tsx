@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Megaphone } from "lucide-react";
-import { post, type ServiceKey } from "../lib/api";
+import { post, type CommandResult, type ServiceKey } from "../lib/api";
 import { useStatus } from "../lib/hooks";
 import { ConsoleView } from "../components/ConsoleView";
 import { StateBadge } from "../components/StateBadge";
@@ -18,7 +18,8 @@ export function Console() {
 
   const announce = async (kind: "announce" | "notify") => {
     try {
-      await post("/api/players/action", { action: kind, params: { message } });
+      const r = await post<CommandResult>("/api/players/action", { action: kind, params: { message } });
+      if (!r.ok) throw new Error(r.output || "The worldserver refused the command.");
       toast({ tone: "ok", title: kind === "announce" ? "Announcement sent" : "Notification sent" });
       setMessage("");
     } catch (e) {

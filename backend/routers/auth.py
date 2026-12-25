@@ -56,11 +56,18 @@ async def login(body: LoginBody, request: Request, response: Response, settings:
     locked = security.login_limiter.locked_for(ip)
     if locked:
         raise HTTPException(status_code=429, detail=f"Too many failed logins. Try again in {locked // 60 + 1} min.")
-    if not await asyncio.to_thread(security.verify_credentials, body.username, body.password):
-        await asyncio.sleep(1.0)   # slows down guessing
+    if not security.login_limiter.begin(ip):
+        raise HTTPException(status_code=429, detail="Too many logins at once. Try again in a moment.")
+    try:
+        correct = await asyncio.to_thread(security.verify_credentials, body.username, body.password)
+        now_locked = not correct and security.login_limiter.failed(ip)      # recorded before the next guess may start
+    finally:
+        security.login_limiter.end(ip)
+    if not correct:
         audit.record(request, "login.failed", f"username '{body.username}'", "WARN", who="-")
-        if security.login_limiter.failed(ip):
+        if now_locked:
             audit.record(request, "login.locked", f"{ip} locked for 15 min after repeated failures", "WARN", who="-")
+        await asyncio.sleep(1.0)   # slows down guessing
         raise HTTPException(status_code=401, detail="Wrong username or password.")
     security.login_limiter.succeeded(ip)
     must_change = security.is_default_password(body.password)

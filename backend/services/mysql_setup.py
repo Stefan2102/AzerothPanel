@@ -1,14 +1,14 @@
 """Set up a fresh portable MySQL for AzerothCore: my.ini, initialise, account, databases.
 
 Steps of a setup job (Setup page -> Database setup):
-  1. write my.ini (port, utf8mb4, bind-address = the chosen host); an existing one is replaced
+  1. write my.ini (port, utf8mb4, bind-address = the chosen host); an existing one is kept as a .bak copy
   2. mysqld --initialize-insecure  (root@localhost without password; refused if data\\ is initialised)
   3. start a temporary mysqld
   4. as root: CREATE USER IF NOT EXISTS, GRANT ALL ON *.* WITH GRANT OPTION, CREATE DATABASE IF NOT EXISTS
   5. log in as the new account; only then drop every root account + FLUSH PRIVILEGES
   6. stop the temporary mysqld cleanly (mysqladmin shutdown)
 The server configs are not touched: the connection is remembered (settings.db_connection) and put into
-the configs on Config Files -> "Paths for this setup" (services/config_values.py).
+the configs on Config Files -> Setup (services/config_values.py).
 The temporary server always listens on 127.0.0.1 (root may only log in locally); the chosen host applies
 from the first normal start. The account is <user>@'localhost' for a loopback host, otherwise <user>@'%'
 (the servers then connect through that address, which MySQL does not count as localhost).
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -33,13 +34,14 @@ import pymysql
 
 from ..acconf import DbInfo, parse_conf
 from ..paths import DATA_DIR
+from . import conffile
 from .jobs import Cancelled, JobError, JobStore, LogFn, ProcessRunner
 
 CORE_KEYS = ("LoginDatabaseInfo", "WorldDatabaseInfo", "CharacterDatabaseInfo")
 _DB_KEY = re.compile(r"^(\w+DatabaseInfo)$")
 _NAME = re.compile(r"^[A-Za-z0-9_$]{1,64}$")
 _USER = re.compile(r"^[A-Za-z0-9_]{1,32}$")
-_INFO_LINE = re.compile(r'^(\s*)(\w+DatabaseInfo)(\s*=\s*)"([^"]*)"', re.M)
+_INFO_LINE = re.compile(r'^([ \t]*)(\w+DatabaseInfo)([ \t]*=[ \t]*)"([^"\r\n]*)"', re.M)
 CTRL_HELPER = Path(__file__).with_name("ctrl_event.py")
 MY_INI = """# Written by AzerothPanel (Setup -> Database setup)
 [mysqld]
@@ -118,8 +120,34 @@ def find_mysql_home(chosen: Path, depth: int = 2) -> Path:
     return found[0]
 
 
+def data_dir(mysql_dir: Path) -> Path:
+    """Where this MySQL keeps its data: datadir in my.ini, else the data folder."""
+    ini = mysql_dir / "my.ini"
+    if ini.is_file():
+        section = ""
+        for raw in ini.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if line.startswith("["):
+                section = line.lower()
+            elif section.startswith("[mysqld") and (m := re.match(r"datadir\s*=\s*(.+)", line)):
+                value = re.sub(r"\s+#.*", "", m.group(1)).strip().strip("\"'").replace("\\\\", "\\")
+                if value:
+                    return Path(os.path.normpath(mysql_dir / value))
+    return mysql_dir / "data"
+
+
 def initialised(mysql_dir: Path) -> bool:
-    return (mysql_dir / "data" / "mysql").is_dir()
+    return (data_dir(mysql_dir) / "mysql").is_dir()
+
+
+def data_problem(mysql_dir: Path) -> str | None:
+    """my.ini names another data folder, but no MySQL data is there. It may be on a drive that isn't connected, so
+    this MySQL is not taken for a new one."""
+    folder = data_dir(mysql_dir)
+    if initialised(mysql_dir) or os.path.normcase(folder) == os.path.normcase(mysql_dir / "data"):
+        return None
+    return (f"my.ini keeps the databases in {folder}, but there are none. Check that this folder is available. "
+            "To set up a new, empty MySQL, rename my.ini first.")
 
 
 def mysqld_version(mysql_dir: Path) -> str | None:
@@ -181,6 +209,8 @@ def status(mysql_dir: Path | None, server_dir: Path | None, source: Path | None)
         "port": ini_port(mysql_dir) if mysql_dir else None,
         "host": ini_host(mysql_dir) if mysql_dir else None,
         "initialised": bool(mysql_dir and initialised(mysql_dir)),
+        "data_dir": str(data_dir(mysql_dir)) if mysql_dir else None,
+        "data_problem": data_problem(mysql_dir) if mysql_dir else None,
         "databases": planned_databases(server_dir, source),
     }
 
@@ -190,7 +220,7 @@ def status(mysql_dir: Path | None, server_dir: Path | None, source: Path | None)
 def apply_connection(path: Path, conn: dict) -> bool:
     """Point every *DatabaseInfo line of one config at conn (host, port, user, password); the database
     names stay. Returns whether the file changed. Used by Config Files (config_values)."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = conffile.read_text(path)
 
     def repl(m: re.Match) -> str:
         parts = m.group(4).split(";")
@@ -200,7 +230,7 @@ def apply_connection(path: Path, conn: dict) -> bool:
     new = _INFO_LINE.sub(repl, text)
     if new == text:
         return False
-    path.write_text(new, encoding="utf-8")
+    conffile.write_text(path, new)
     return True
 
 
@@ -306,11 +336,15 @@ class SetupJob:
         admin = ("root", "")                    # who can log in while we work (switches to the new account)
         try:
             if fresh:
-                # A fresh setup always writes my.ini with the chosen IP and port, replacing an existing one
-                # (e.g. left behind when only the data folder was deleted).
+                # A fresh setup always writes my.ini with the chosen IP and port. An existing one (e.g. left
+                # behind when only the data folder was deleted) is kept as a copy.
                 ini = self.dir / "my.ini"
                 self._step("my_ini", 5, ("Replacing" if ini.is_file() else "Writing") + " my.ini")
                 self.port = self.o["port"]
+                if ini.is_file():
+                    copy = ini.with_name(f"my.ini.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+                    shutil.copy2(ini, copy)
+                    self.log(f"  The old my.ini is kept as {copy.name}.")
                 ini.write_text(MY_INI.format(port=self.port, host=self.o["host"]), encoding="utf-8")
                 self.log(f"  ✓ {ini} (port {self.port}, address {self.o['host']})")
                 self._step("initialize", 10, "Initialising the data folder (mysqld --initialize-insecure)")
@@ -370,7 +404,7 @@ class SetupJob:
         self._progress({"step": "done", "progress": 100})
         if fresh:
             self.log("  The connection is remembered. Put it into the server configs on Config Files -> "
-                     "Paths for this setup -> Save & apply.")
+                     "Setup -> Save & apply.")
         self.log("[done] Database ready. Start MySQL on Server Control; the servers create the tables on their first start.")
         return {"port": self.port, "databases": self.databases, "duration": round(time.monotonic() - started),
                 "connection": conn if fresh else None}

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from .. import security
 from ..acconf import ServerConfig
-from ..deps import get_config, get_manager, get_settings
+from ..deps import get_config, get_manager, get_settings, refuse_during_database_job, refuse_during_deploy
 from ..services import audit, backup, jobs
 from ..services.server_manager import ServerManager
 from ..settings import Settings
@@ -53,12 +53,19 @@ def _start_job(request: Request, job_id: int, work) -> None:
     async def run(log):
         return await asyncio.to_thread(work, log)
 
-    request.app.state.backup_task = jobs.start(_store(request), job_id, run)
+    request.app.state.backup_slot.start(job_id, None, run)
 
 
 def _busy(request: Request) -> bool:
-    task = getattr(request.app.state, "backup_task", None)
-    return task is not None and not task.done()
+    return request.app.state.backup_slot.busy()
+
+
+def _refuse_conflicts(request: Request, include: dict) -> None:
+    """include: which of configs, databases and binaries the job works with."""
+    if include["databases"]:
+        refuse_during_database_job(request)
+    if include["configs"] or include["binaries"]:
+        refuse_during_deploy(request)
 
 
 # ---- destinations -------------------------------------------------------------------------
@@ -116,7 +123,7 @@ def get_job(job_id: int, request: Request):
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: int, request: Request):
     """Removes the history record only; the archive file stays at its destination."""
-    _store(request).delete_job(job_id)
+    _guard(_store(request).delete_job, job_id)
     audit.record(request, "backup.job.delete", f"#{job_id} (record only)")
     return {"ok": True}
 
@@ -150,6 +157,7 @@ async def run_backup(body: BackupBody, request: Request, cfg: ServerConfig = Dep
     if _busy(request):
         raise HTTPException(status_code=409, detail="Another backup or restore is still running.")
     include = {"configs": body.include_configs, "databases": body.include_databases, "binaries": body.include_binaries}
+    _refuse_conflicts(request, include)
     if not any(include.values()):
         raise HTTPException(status_code=422, detail="Choose at least one thing to back up.")
     store = _store(request)
@@ -174,6 +182,11 @@ async def restore(body: RestoreBody, request: Request, cfg: ServerConfig = Depen
                   settings: Settings = Depends(get_settings), manager: ServerManager = Depends(get_manager)):
     if _busy(request):
         raise HTTPException(status_code=409, detail="Another backup or restore is still running.")
+    options = {"configs": body.restore_configs, "databases": body.restore_databases, "binaries": body.restore_binaries}
+    _refuse_conflicts(request, options)
+    data = request.app.state.data_slot.running()
+    if options["binaries"] and data and data["type"] == "extract":
+        raise HTTPException(status_code=409, detail="Client data is being extracted with the server's programs. Restore after it has finished.")
     running = [manager.services[k].label for k in ("world", "auth") if manager.services[k].is_up()]
     if running:
         raise HTTPException(status_code=409, detail=f"Stop {' and '.join(running)} before restoring.")
@@ -185,7 +198,6 @@ async def restore(body: RestoreBody, request: Request, cfg: ServerConfig = Depen
     archive: Path = _guard(backup.archive_path, dest, source["file"])
     if not archive.is_file():
         raise HTTPException(status_code=404, detail=f"{source['file']} is no longer in {dest['path']}.")
-    options = {"configs": body.restore_configs, "databases": body.restore_databases, "binaries": body.restore_binaries}
     if not any(options.values()):
         raise HTTPException(status_code=422, detail="Choose at least one thing to restore.")
     job_id = store.new_job(type="restore", source_job_id=source["id"], destination_id=dest["id"],

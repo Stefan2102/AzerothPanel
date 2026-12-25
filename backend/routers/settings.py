@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .. import security
 from ..acconf import load_server_config
 from ..deps import get_manager
-from ..services import audit, db, soap, tls
+from ..services import audit, config_values, db, soap, tls
 from ..services.backup import find_mysqldump
 from ..services.server_manager import ServerManager, port_open
 from ..settings import LAYOUT, Settings, save_settings
@@ -64,7 +64,7 @@ def get(request: Request):
     return _summary(request.app.state.settings)
 
 
-_JOB_SLOTS = ("build_slot", "data_slot", "modules_slot", "dbsetup_slot", "source_slot", "sqlimport_slot")
+_JOB_SLOTS = ("build_slot", "data_slot", "modules_slot", "dbsetup_slot", "source_slot", "sqlimport_slot", "backup_slot")
 
 
 @router.put("/root")
@@ -80,8 +80,7 @@ def update_root(body: RootBody, request: Request, manager: ServerManager = Depen
     if str(root) != current.root_dir:
         if any(s.proc for s in manager.services.values()):
             raise HTTPException(status_code=409, detail="Stop the servers started by the panel before changing the folder.")
-        backup_task = getattr(request.app.state, "backup_task", None)
-        if any(getattr(request.app.state, name).busy() for name in _JOB_SLOTS) or (backup_task and not backup_task.done()):
+        if any(getattr(request.app.state, name).busy() for name in _JOB_SLOTS):
             raise HTTPException(status_code=409, detail="Wait until the running build, clone, module, data, database, "
                                                         "SQL import, backup or restore job has finished.")
     try:
@@ -89,6 +88,11 @@ def update_root(body: RootBody, request: Request, manager: ServerManager = Depen
     except OSError as exc:
         raise HTTPException(status_code=422, detail=f"Couldn't create {root}: {exc.strerror}") from exc
     new = replace(current, root_dir=str(root))
+    if new.root_dir != current.root_dir:
+        # Another server. What the panel knows about the old one must not end up in its configs.
+        new.config_paths = {}
+        if config_values.connection_from_configs(new):
+            new.db_connection = {}             # it has its own; a new, empty folder keeps using the same MySQL
     if new.configured:
         try:
             load_server_config(new.server_path)

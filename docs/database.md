@@ -36,7 +36,7 @@ the `data` folder was deleted). A refetch doesn't overwrite what you typed.
   machines on that network can reach MySQL, so use a strong password.
 
 ## What it does (fresh MySQL, `data\` not initialised)
-1. **`my.ini`** (always written; an existing one is replaced, with the IP and port from the fields):
+1. **`my.ini`** (always written; an existing one is kept as `my.ini.<time>.bak`; IP and port come from the fields):
    ```ini
    [mysqld]
    basedir=./
@@ -73,7 +73,7 @@ the `data` folder was deleted). A refetch doesn't overwrite what you typed.
    `data\settings.json`, like the SOAP password.
    - The password is never sent to the browser or stored in the job record.
    - Database setup does **not** write the server configs (only Config Files edits `.conf` values). The
-     connection appears pre-filled on Config Files → "Paths for this setup"; Save & apply there puts it into
+     connection appears pre-filled on Config Files → Setup; Save & apply there puts it into
      every `*DatabaseInfo` line ([config-values.md](config-values.md)). The job summary says so.
    - Changing it on Config Files only changes the configs, not the MySQL account.
 
@@ -91,6 +91,8 @@ setup created 22 tables in `acore_auth` and applied 23 update files.
   - Any other module with its own database works the same way.
 
 ## Already set up (`data\mysql` exists)
+- The data folder is `datadir` from `my.ini` when it names one. If that folder has no databases (e.g. a drive that
+  isn't connected), nothing is set up: rename `my.ini` first if you really want a new, empty MySQL.
 - Only "Add missing databases": `CREATE DATABASE IF NOT EXISTS` for the list above.
 - It logs in with the remembered account (`settings.db_connection`), or else the one in the server's
   `LoginDatabaseInfo`, so it also works before any config exists. It uses a MySQL that is already running, or
@@ -102,6 +104,8 @@ setup created 22 tables in `acore_auth` and applied 23 update files.
   password must not be empty and follow the rules in the Fields table.
 - **When something fails** after initialising, the job stops the temporary server cleanly and says that
   `data\` can be deleted to start over (it holds no AzerothCore data yet).
+- **Exclusions:** refused while an SQL import, a backup or a restore runs. Authserver and Worldserver can't start and
+  MySQL can't be stopped while it runs.
 - **Jobs:** `data\db-setup.json`, logs in `data\db-setup-logs`.
 - **Endpoints:** `GET /api/db-setup`,
   `POST /api/db-setup/run {host, port, user, password}`, and the shared

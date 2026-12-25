@@ -77,6 +77,16 @@ const BACKGROUND = {
     step: { source: "downloading", modules: "modules" } as Record<string, string>,
     percentStep: "*",
   },
+  dbsetup: {
+    base: "/api/db-setup",
+    page: "#/setup",
+    running: { setup: "Setting up database" } as Record<string, string>,
+    name: { setup: "Database setup" } as Record<string, string>,
+    step: {
+      my_ini: "my.ini", initialize: "initialising", start: "starting MySQL", account: "account & databases", stop: "stopping MySQL",
+    } as Record<string, string>,
+    percentStep: "*",
+  },
   sqlimport: {
     base: "/api/sql-import",
     page: "#/database",
@@ -131,12 +141,20 @@ export function Layout({ route, username, children, onLogout }: { route: string;
   useFinishedToast("build", status?.build?.id ?? null);
   useFinishedToast("data", status?.data?.id ?? null);
   useFinishedToast("source", status?.source?.id ?? null);
+  useFinishedToast("dbsetup", status?.dbsetup?.id ?? null);
   useFinishedToast("sqlimport", status?.sqlimport?.id ?? null);
 
   const shutdownPanel = async () => {
+    const finishing = [status?.backup && `the running ${status.backup.type}`, status?.sqlimport && "the running SQL import"].filter(Boolean);
+    const cancelled = (["build", "data", "modules", "source", "dbsetup"] as const).flatMap((k) => {
+      const job = status?.[k];
+      return job ? [BACKGROUND[k].name[job.type] ?? job.type] : [];
+    });
     const ok = await confirm({
       title: "Shut down the panel?",
-      body: "Every server the panel started is stopped safely first (worldserver saves players, then authserver, then MySQL). Servers started outside the panel keep running. Start the panel again with start.bat.",
+      body: (finishing.length ? `The panel first waits for ${finishing.join(" and ")} to finish. ` : "")
+        + (cancelled.length ? `This job is still running and will be cancelled: ${cancelled.join(", ")}. ` : "")
+        + "Every server the panel started is stopped safely first (worldserver saves players, then authserver, then MySQL). Servers started outside the panel keep running. Start the panel again with start.bat.",
       confirm: "Shut down",
       danger: true,
     });
@@ -220,9 +238,9 @@ export function Layout({ route, username, children, onLogout }: { route: string;
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-end gap-4 border-b border-line px-6">
-          {!status?.job && (["build", "data", "modules", "source", "sqlimport"] as const).some((k) => status?.[k]) && (
+          {!status?.job && (["build", "data", "modules", "source", "dbsetup", "sqlimport"] as const).some((k) => status?.[k]) && (
             <div className="mr-auto flex min-w-0 items-center gap-5">
-              {(["build", "data", "modules", "source", "sqlimport"] as const).map((kind) => {
+              {(["build", "data", "modules", "source", "dbsetup", "sqlimport"] as const).map((kind) => {
                 const job = status?.[kind];
                 if (!job) return null;
                 const meta = BACKGROUND[kind];

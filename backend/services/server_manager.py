@@ -24,7 +24,7 @@ from typing import Callable
 
 import psutil
 
-from ..acconf import ServerConfig, load_server_config
+from ..acconf import ConfigError, ServerConfig, load_server_config
 from ..settings import Settings
 from .console_screen import ConsoleScreen
 from .conpty import ConPtyProcess
@@ -88,6 +88,7 @@ class Service:
     proc: ConPtyProcess | None = None
     external: list[psutil.Process] = field(default_factory=list)
     started_at: float | None = None
+    endpoint: tuple[str, int] | None = None   # where our own process will listen
     message: str | None = None
     last_exit: dict | None = None
     console: ConsoleScreen | None = None
@@ -151,6 +152,7 @@ class ServerManager:
         # Why a service may not start right now (another job is replacing its files or database), or None.
         # Set by the app, which knows the build / data / backup jobs.
         self.start_guard: Callable[[str], str | None] = lambda key: None
+        self.stop_guard: Callable[[str], str | None] = lambda key: None     # the same for stopping
 
     # ---- configuration -------------------------------------------------------------
 
@@ -184,27 +186,31 @@ class ServerManager:
         self._monitor_task = asyncio.create_task(self._monitor_loop(), name="service-monitor")
 
     async def _monitor_loop(self) -> None:
+        last_error = None
         while True:
             try:
                 await self._tick()
+                last_error = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # the monitor must survive anything a single tick throws
-                print(f"[monitor] {exc!r}", file=sys.stderr)
+                if repr(exc) != last_error:       # the same error every second would fill the log
+                    last_error = repr(exc)
+                    print(f"[monitor] {exc!r}", file=sys.stderr, flush=True)
             await asyncio.sleep(1.0)
 
     async def _tick(self) -> None:
-        if not self.settings.configured:
-            return
-        cfg = self.config()
-        now = time.monotonic()
+        # Our own processes come first and need no config: a mistake in one must not keep a stop waiting forever.
         for svc in self.services.values():
             if svc.proc:
                 svc.proc.refresh_tree()
                 if not svc.proc.alive():
                     await self._finalize_exit(svc)
-                elif svc.state == "starting" and await port_open(*self._endpoint(svc.key, cfg)):
+                elif svc.state == "starting" and svc.endpoint and await port_open(*svc.endpoint):
                     svc.state = "running"
+        if not self.settings.configured:
+            return
+        now = time.monotonic()
         if now - self._last_external_scan > 3.0:
             self._last_external_scan = now
             await self._scan_external()
@@ -291,7 +297,7 @@ class ServerManager:
             ok, error = True, None
             try:
                 await coro_factory()
-            except ServiceError as exc:
+            except (ServiceError, ConfigError) as exc:
                 ok, error = False, str(exc)
             except Exception as exc:
                 ok, error = False, f"Unexpected error: {exc!r}"
@@ -323,6 +329,8 @@ class ServerManager:
         exe, cwd, args = self._exe(key)
         if not exe.is_file():
             raise ServiceError(f"{exe} does not exist.")
+        if reason := self.start_guard(key):      # again: a job may have started during the port checks above
+            raise ServiceError(reason)
 
         self._step(f"Starting {svc.label}")
         svc.message = None
@@ -333,6 +341,7 @@ class ServerManager:
         except Exception as exc:
             raise ServiceError(f"Could not start {svc.label}: {exc}") from exc
         svc.proc = proc
+        svc.endpoint = (host, port)
         svc.external = []
         svc.state = "starting"
         svc.started_at = time.time()
@@ -350,11 +359,14 @@ class ServerManager:
 
     # ---- stop -----------------------------------------------------------------------
 
-    async def stop(self, key: str, delay: int | None = None) -> None:
+    async def stop(self, key: str, delay: int | None = None, exiting: bool = False) -> None:
+        """exiting: the panel is about to end, so MySQL has to stop even if one of its users couldn't be stopped."""
         svc = self.services[key]
         if not svc.is_up():
             raise ServiceError(f"{svc.label} is not running.")
-        if key == "mysql":
+        if not exiting and (reason := self.stop_guard(key)):
+            raise ServiceError(reason)
+        if key == "mysql" and not exiting:
             users = [self.services[k].label for k in ("auth", "world") if self.services[k].is_up()]
             if users:
                 raise ServiceError(f"Stop {' and '.join(users)} first; they are connected to MySQL.")
@@ -374,7 +386,11 @@ class ServerManager:
                 svc.proc.write("\x03")
         else:
             self._step(f"Asking external {svc.label} to shut down")
-            await self._signal_external(svc)
+            try:
+                await self._signal_external(svc)
+            except ServiceError:
+                svc.state = previous              # it never got the signal, so it isn't stopping
+                raise
 
         deadline = time.monotonic() + timeout
         while svc.is_up():
@@ -418,12 +434,12 @@ class ServerManager:
                     continue  # MySQL already provided by something else (e.g. a Windows service)
             await self.start(key)
 
-    async def stop_all(self, delay: int | None = None, owned_only: bool = False) -> None:
+    async def stop_all(self, delay: int | None = None) -> None:
+        if self.services["mysql"].is_up() and (reason := self.stop_guard("mysql")):
+            raise ServiceError(f"Nothing was stopped. {reason}")
         for key in reversed(ORDER):
-            svc = self.services[key]
-            if not svc.is_up() or (owned_only and svc.proc is None):
-                continue
-            await self.stop(key, delay)
+            if self.services[key].is_up():
+                await self.stop(key, delay)
 
     def force_kill(self, key: str) -> None:
         svc = self.services[key]
@@ -449,7 +465,7 @@ class ServerManager:
                 raise ServiceError("Worldserver was started outside the panel, so its console is not "
                                    "available. Set up SOAP in Settings, or start it from the panel.")
             raise ServiceError("Worldserver is not running.")
-        command = command.strip().lstrip(".").replace("\r", " ").replace("\n", " ")
+        command = command.strip().lstrip(".!").replace("\r", " ").replace("\n", " ")
         if not command:
             raise ServiceError("Empty command.")
         async with svc.command_lock:
@@ -507,6 +523,20 @@ class ServerManager:
 
     # ---- panel shutdown ---------------------------------------------------------------
 
+    async def _stop_before_exit(self, svc: Service) -> None:
+        """Stop one server and wait until it has ended, however long it takes: Windows ends a server the panel
+        started together with the panel's consoles, also one that is still saving."""
+        try:
+            await self.stop(svc.key, exiting=True)
+        except Exception as exc:  # noqa: BLE001 - whatever went wrong, the other servers must still be stopped
+            print(f"[shutdown] {exc}", file=sys.stderr, flush=True)
+        waited = 0
+        while svc.proc is not None:
+            if waited % 60 == 0:
+                print(f"[shutdown] Waiting for {svc.label} (process {svc.proc.pid}) to end.", file=sys.stderr, flush=True)
+            waited += 1
+            await asyncio.sleep(1)
+
     async def shutdown(self) -> None:
         """Called when the panel exits: safely stop everything the panel started.
         Processes started outside the panel are left alone."""
@@ -519,9 +549,9 @@ class ServerManager:
             # If the panel owns MySQL, anything connected to it must stop first,
             # even if it was started outside the panel; otherwise only our own.
             owned_only = self.services["mysql"].proc is None
-            try:
-                await self.stop_all(owned_only=owned_only)
-            except ServiceError as exc:
-                print(f"[shutdown] {exc}", file=sys.stderr)
+            for key in reversed(ORDER):
+                svc = self.services[key]
+                if svc.is_up() and not (owned_only and svc.proc is None):
+                    await self._stop_before_exit(svc)
         if self._monitor_task:
             self._monitor_task.cancel()

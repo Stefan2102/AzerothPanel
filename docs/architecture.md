@@ -17,7 +17,7 @@ FastAPI  ── ServerManager ── ConPtyProcess ×3 ──► mysqld / authse
 ## Backend (`backend`)
 | Module | Responsibility |
 |---|---|
-| `__main__.py` | `run` (foreground), `start` (spawn hidden + open browser), `stop` (control token → safe shutdown, waits for the PID) |
+| `__main__.py` | `run` (foreground), `start` (spawn hidden + open browser), `stop` (control token → safe shutdown, waits for the PID), `running` (exit code 3 while the panel's process exists; used by install.bat and clean.bat) |
 | `app.py` | App factory, lifespan (monitor start / safe shutdown), error mapping, static frontend |
 | `settings.py` | `data\settings.json`: the AzerothCore folder (`root_dir`; source, build and server have fixed places in it, `LAYOUT`), the MySQL folder (`mysql_dir`, anywhere, chosen on Requirements), port, session hours, world countdown, build-tool overrides, sidebar shortcuts |
 | `acconf.py` | Parses AzerothCore `.conf` (cached by mtime): DB infos, ports, realm, LogsDir, DataDir, SOAP |
@@ -78,6 +78,10 @@ Everything that can be read from AzerothCore's own configs is read, never duplic
 Lifecycle operations are **jobs**: the request returns 202, one job runs at a time, progress and the
 result appear in `/api/status` (`job`, `last_job`) and as toasts.
 
+Background jobs that would disturb each other refuse to start: only one of Database setup, SQL import, backup and
+restore can use the databases at a time (`deps.refuse_during_database_job`), and deploy excludes backup, restore and
+client data jobs. The record of a running job can't be deleted.
+
 ## Frontend (`frontend`)
 React 19 + TypeScript + Vite + Tailwind v4, TanStack Query (polling/caching), plain-text console view,
 CodeMirror 6 (config + SQL editors, merge view for diffs), lucide icons. Hash routing.
@@ -89,8 +93,11 @@ Design follows Old-Man-Warcraft/AzerothPanel (grouped sidebar, status cards, pur
   remote `https://0.0.0.0:<remote_port>` (TLS only; `lifespan="off"`; a failed bind does not stop the panel).
 - Default account admin/admin: a session signed in with it may only change the password (token flag `mc`);
   remote access can't be enabled until it is changed. Changing the password rotates the signing key, so all
-  other sessions are signed out. Login lockout: 5 failures within 15 min lock that IP for 15 min.
-- Session cookie gets `Secure` on HTTPS requests. Every state-changing action is written to the audit log.
+  other sessions are signed out. Login lockout: 5 failures within 15 min lock that IP for 15 min;
+  at most that many passwords are checked at once, so parallel requests can't get around it. If the account was reset
+  to admin/admin, remote access doesn't start.
+- Session cookie gets `Secure` on HTTPS requests. Every state-changing action is written to the audit log;
+  passwords in GM account commands and logins in repository URLs are replaced by `***` in logs and job records.
 - Binds to 127.0.0.1 only. Single admin account (username + scrypt hash; a fresh install creates `admin` / `admin`), session cookie `HttpOnly; SameSite=Strict`.
 - Every state-changing request and every WebSocket must come from the panel's own origin.
 - SQL runner is read-only by two independent layers. Config/log/backup files are looked up by name from

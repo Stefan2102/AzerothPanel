@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from .. import security
 from ..acconf import load_server_config
+from ..deps import refuse_during_database_job
 from ..services import audit, jobs, mysql_setup
 from ..settings import Settings, save_settings
 from .job_routes import add_job_routes
@@ -53,6 +54,9 @@ async def run(body: SetupBody, request: Request):
         raise HTTPException(status_code=409, detail="Choose the MySQL folder under Requirements first.")
     if not mysql_setup.is_mysql_home(folder):
         raise HTTPException(status_code=422, detail=f"No bin\\mysqld.exe in {folder}. Choose the MySQL folder under Requirements again.")
+    refuse_during_database_job(request)
+    if problem := mysql_setup.data_problem(folder):
+        raise HTTPException(status_code=409, detail=problem)
     fresh = not mysql_setup.initialised(folder)
     host = body.host.strip()
     if fresh:   # the account fields only matter when the account is created now
@@ -71,8 +75,7 @@ async def run(body: SetupBody, request: Request):
     databases = [d["name"] for d in await asyncio.to_thread(mysql_setup.planned_databases, server, source)]
     if not databases:
         raise HTTPException(status_code=409, detail="No databases found to create. Set the server or source folder first.")
-    if slot(request).busy():
-        raise HTTPException(status_code=409, detail="A database setup is already running.")
+    refuse_during_database_job(request)       # again: another request may have started one in the meantime
 
     options = body.model_dump() | {"host": host}
     if not fresh:

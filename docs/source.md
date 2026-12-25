@@ -32,7 +32,7 @@ Gets the AzerothCore source with git and makes it the panel's source folder (Com
   folder). With the playerbots preset, Database setup then lists `acore_playerbots` by itself.
 - **Exclusions:** refused while a build, pull or module job runs, and those are refused while a clone runs.
 - **Storage:** `data\clone.json`, `data\clone-logs\<id>.log`.
-- **Endpoints:** `GET /api/source/presets`, `GET /api/source/branches?url=`,
+- **Endpoints:** `GET /api/source/presets`, `POST /api/source/branches {url}` (POST, because the URL can hold a token),
   `POST /api/source/clone {preset, url, branch}`, and the shared `/jobs…` routes.
 
 Updating an existing source is on Compilation (Pull Latest Source); module updates are on Modules.

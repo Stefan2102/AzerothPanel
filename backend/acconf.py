@@ -8,6 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+class ConfigError(ValueError):
+    """A server config has a value the panel can't use. The text never contains the value: it may hold a password."""
+
+
 _cache: dict[Path, tuple[float, dict[str, str]]] = {}
 
 
@@ -50,13 +54,16 @@ class DbInfo:
     database: str
 
     @classmethod
-    def parse(cls, value: str) -> "DbInfo":
+    def parse(cls, value: str, key: str = "The database connection") -> "DbInfo":
         parts = value.split(";")
         if len(parts) < 5:
-            raise ValueError(f"Malformed database info: {value!r}")
+            raise ConfigError(f"{key} is incomplete. It needs five values separated by ; "
+                              "(address, port, account, password, database).")
         host, port, user, password, database = parts[:5]
         if host == ".":
-            raise ValueError("Named-pipe MySQL connections ('.') are not supported by the panel; use 127.0.0.1.")
+            raise ConfigError(f"{key} uses a named pipe ('.'), which the panel doesn't support. Use 127.0.0.1.")
+        if not port.strip().isdigit():
+            raise ConfigError(f"The port in {key} is not a number.")
         return cls(host, int(port), user, password, database)
 
     def public(self) -> dict:
@@ -114,7 +121,14 @@ def read_module_conf(configs_dir: Path, name: str) -> dict[str, str]:
 def _playerbots_db(configs_dir: Path) -> DbInfo | None:
     # mod-playerbots keeps its own database: PlayerbotsDatabaseInfo in playerbots.conf.
     info = read_module_conf(configs_dir, "playerbots.conf").get("PlayerbotsDatabaseInfo")
-    return DbInfo.parse(info) if info else None
+    return DbInfo.parse(info, "PlayerbotsDatabaseInfo") if info else None
+
+
+def _number(values: dict[str, str], key: str, default: int) -> int:
+    value = values.get(key) or str(default)
+    if not value.isdigit():
+        raise ConfigError(f"{key} is not a number.")
+    return int(value)
 
 
 def load_server_config(server_dir: Path) -> ServerConfig:
@@ -123,22 +137,26 @@ def load_server_config(server_dir: Path) -> ServerConfig:
     w = read_conf(world_conf)
     a = read_conf(auth_conf)
     if not w:
-        raise ValueError(f"Cannot read {world_conf}")
+        raise ConfigError(f"Cannot read {world_conf}")
+
+    def database(key: str) -> DbInfo:
+        return DbInfo.parse(w.get(key, ""), key)
+
     return ServerConfig(
         server_dir=server_dir,
         world_conf=world_conf,
         auth_conf=auth_conf,
-        login_db=DbInfo.parse(w.get("LoginDatabaseInfo", "")),
-        world_db=DbInfo.parse(w.get("WorldDatabaseInfo", "")),
-        char_db=DbInfo.parse(w.get("CharacterDatabaseInfo", "")),
-        realm_id=int(w.get("RealmID", "1") or 1),
-        world_port=int(w.get("WorldServerPort", "8085") or 8085),
-        auth_port=int(a.get("RealmServerPort", "3724") or 3724),
+        login_db=database("LoginDatabaseInfo"),
+        world_db=database("WorldDatabaseInfo"),
+        char_db=database("CharacterDatabaseInfo"),
+        realm_id=_number(w, "RealmID", 1),
+        world_port=_number(w, "WorldServerPort", 8085),
+        auth_port=_number(a, "RealmServerPort", 3724),
         logs_dir=_resolve(server_dir, w.get("LogsDir", ""), "."),
         auth_logs_dir=_resolve(server_dir, a.get("LogsDir", ""), "."),
         data_dir=_resolve(server_dir, w.get("DataDir", ""), "."),
         soap_enabled=w.get("SOAP.Enabled", "0") == "1",
         soap_host=w.get("SOAP.IP", "127.0.0.1"),
-        soap_port=int(w.get("SOAP.Port", "7878") or 7878),
+        soap_port=_number(w, "SOAP.Port", 7878),
         playerbots_db=_playerbots_db(world_conf.parent),
     )

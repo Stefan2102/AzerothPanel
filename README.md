@@ -30,7 +30,7 @@ Inside the AzerothCore folder you choose on Setup:
 The portable MySQL can be anywhere (intended: `install\database`); choose its folder on Setup → Requirements.
 
 ## Quick start
-Requirements: Windows 10/11, Python 3.11+ and Node.js 20+ in `PATH` (only needed to build the panel).
+Requirements: Windows 10/11, Python 3.12+ and Node.js 22.12+ (or 20.19+) in `PATH` (only needed to build the panel).
 
 1. `install.bat`: installs the panel's packages and builds it (again after updating the panel).
 2. `start.bat`: starts the panel and opens it in your browser. Sign in with **admin / admin**; you are then

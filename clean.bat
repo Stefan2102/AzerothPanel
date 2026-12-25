@@ -6,8 +6,9 @@ echo === AzerothPanel clean ===
 echo Removes build output only. Your panel settings (data) and backups (backups) are kept.
 echo.
 
-if exist "data\panel.pid" (
-    for /f %%p in (data\panel.pid) do tasklist /FI "PID eq %%p" 2>nul | find "%%p" >nul && (
+if exist "data\panel.pid" if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -m backend running >nul 2>nul
+    if errorlevel 3 (
         echo [ERROR] The panel is running. Run stop.bat first.
         goto :fail
     )

@@ -77,7 +77,9 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
   - Parallel jobs: `os.cpu_count()` of the PC the panel runs on (logical threads, e.g. 16 on an 8-core CPU with
     SMT), so each PC gets its own number; the page shows it in the hint (`cpu_threads` in `GET /api/build/toolchain`).
     Once a build ran, the used value is remembered like the other options. There is no "0 = auto": the value is
-    always passed to `--parallel`.
+    always passed to `--parallel` (projects at once) and `CL_MPCount`.
+    - The core compiles with `/MP`, so `--parallel` alone would let every project start a compiler per CPU thread.
+      `UseMultiToolTask` + `EnforceProcessCountAcrossBuilds` make all projects share the `CL_MPCount` limit.
   - Clean build, deploy when done.
   - The first values come from the existing build cache. The last used options are saved in
     `settings.build_options`.
@@ -102,7 +104,8 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
        `CMakeCache.txt` and `CMakeFiles` are deleted first (no mixed versions). "Clean build" deletes the
        whole build folder, but only if it contains a `CMakeCache.txt`.
   2. **Build:**
-     - Command: `cmake --build build --config <cfg> --parallel <n> -- /nodeReuse:false /nologo /v:minimal`.
+     - Command: `cmake --build build --config <cfg> --parallel <n> -- /nodeReuse:false /nologo /v:minimal
+       /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true /p:CL_MPCount=<n>`.
      - Progress of a fresh build (no cache before, clean, or toolchain changed) is compiled source files
        (cl prints each file name). An incremental build counts finished projects (`x.vcxproj -> file`
        lines). The totals come from the non-Utility `.vcxproj` files and their `<ClCompile>` items,
@@ -115,6 +118,7 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
   3. **Deploy** (optional, or the **Deploy only** button):
      - Needs worldserver and authserver stopped, because their exes can't be replaced while they run.
        If they run when a build finishes, the build logs "Not deployed". Stop them and click Deploy only.
+       The same happens when a backup, a restore or a client data job runs at that moment.
      - `cmake --install` copies the exes, `configs\*.conf.dist` and `configs\modules\*.conf.dist`.
      - **Runtime DLLs:** `backend/services/pe.py` reads the import tables of every exe in the server folder
        and follows them recursively. Each non-Windows DLL is taken from the chosen OpenSSL (`bin`, root),
@@ -126,7 +130,8 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
      - PDBs, when the build type makes them (RelWithDebInfo, Debug), come from `build\bin\<cfg>`.
        They make crash dumps readable.
      - **Configs** (`build.sync_configs`). Before `cmake --install`, deploy records a hash of every
-       `configs\**\*.conf.dist`. After it, each installed template is handled like this:
+       `configs\**\*.conf.dist` (in `data\deploy-templates.json` until a deploy succeeds, so a deploy that failed
+       halfway doesn't hide a changed template from the next one). After it, each installed template is handled like this:
        - **No `.conf` yet:** created from its `.dist`.
        - **The `.dist` changed in this update** (core or module update): the `.conf` is **replaced** by the
          new template (no .bak copy). Your other settings (SOAP.Enabled,

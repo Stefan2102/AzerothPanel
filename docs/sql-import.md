@@ -22,7 +22,8 @@ Runs an `.sql` file against one database. Code: `backend/services/sql_import.py`
   console. Success: "Imported into <db>" (+ backup file). Stopped at an error: MySQL's error with the line number.
   With **Continue after errors**: the number skipped and the first 5 of them (`SHOWN_ERRORS`, job field
   `first_errors`); everything MySQL printed is in the downloadable **Log**. A toast also announces the end. The header
-  shows "Importing SQL — importing 45%". One import at a time. Audit entry `db.import` (WARN).
+  shows "Importing SQL — importing 45%". One import at a time, and not while a backup, a restore or
+  Database setup runs. Audit entry `db.import` (WARN).
 - **Storage:** `data\sql-import.json`, `data\sql-import-logs\<id>.log`.
 - **Endpoints:** `POST /api/sql-import/run {database, file, force, backup}` and the shared `/api/sql-import/jobs…` routes.
 - **Tested** against a throwaway MySQL 8.4 (scratch data folder): DELIMITER procedure, stop at the first error,

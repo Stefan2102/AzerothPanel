@@ -14,7 +14,8 @@ The values the panel keeps in the server configs. Code: `backend/services/config
   MySQLExecutable ("search PATH"). A portable MySQL isn't on PATH, so the DB updater would stop with "Didn't
   find any executable MySQL binary".
 - **Everything is editable.** Defaults follow the AzerothCore folder: a value equal to its default isn't stored,
-  so it moves with the folder. "Default" puts the default back into the field.
+  so it moves with the folder. Choosing another AzerothCore folder forgets the saved paths, and the saved
+  connection too when that server's configs have their own. "Default" puts the default back into the field.
 - **Where they're written: only by Save & apply** (user's decision: nothing else edits `.conf` values).
   - Save & apply saves, then writes them into every existing `.conf` (core + `configs\modules`). No `.bak`
     copies are made (user's choice). It creates the DataDir and LogsDir folders (relative

@@ -14,16 +14,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 import zipfile
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
+import pymysql
+
 from ..acconf import DbInfo, ServerConfig
 from ..paths import BACKUP_DIR, DATA_DIR, ensure_dirs
+from . import db
 from .jobs import JobError, JobStore
 
 STATE_FILE = DATA_DIR / "backup.json"
@@ -31,6 +36,8 @@ DEFAULT_DEST_ID = 0
 MAX_JOBS = 200
 MAX_LOG_LINES = 1000
 ARCHIVE_PREFIX = "azeroth-backup-"
+# A table, or a view: "CREATE TABLE `x` (", "/*!50001 CREATE VIEW `x` AS", "/*!50001 VIEW `x` AS"
+_DUMP_TABLE = re.compile(rb"(?:CREATE TABLE|/\*!50001 (?:CREATE )?VIEW) `((?:[^`]|``)+)`")
 
 
 class BackupError(JobError):
@@ -236,6 +243,37 @@ def _safe_target(base: Path, rel: str) -> Path:
     return target
 
 
+def dump_tables(sql: Path) -> set[str] | None:
+    """The tables and views in a mysqldump file (lower case), or None if the file isn't complete."""
+    names, last = set(), b""
+    with sql.open("rb") as f:
+        for line in f:                         # mysqldump escapes line ends in the data, so data never starts a line
+            if m := _DUMP_TABLE.match(line):
+                names.add(m.group(1).decode("utf-8", errors="replace").replace("``", "`").lower())
+            if line.strip():
+                last = line
+    return names if names and last.startswith(b"-- Dump completed") else None
+
+
+def remove_newer_tables(info: DbInfo, keep: set[str]) -> list[str]:
+    """Drop the tables that the restored dump doesn't have. They came after the backup, from an SQL update for example.
+    The restored database doesn't know that update any more, so it would run again and fail on them."""
+    conn = db.connect(info)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT TABLE_NAME AS name FROM information_schema.TABLES "
+                        "WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE'", (info.database,))
+            extra = [row["name"] for row in cur.fetchall() if row["name"].lower() not in keep]
+            cur.execute("SET FOREIGN_KEY_CHECKS = 0")
+            for name in extra:
+                cur.execute(f"DROP TABLE {db.quote_ident(info.database)}.{db.quote_ident(name)}")
+        return extra
+    except pymysql.MySQLError as exc:
+        raise BackupError(f"Couldn't remove the newer tables of {info.database}: {exc.args[-1]}") from exc
+    finally:
+        conn.close()
+
+
 def run_restore(cfg: ServerConfig, mysql_dir: Path | None, archive: Path, options: dict,
                 log: Callable[[str], None]) -> None:
     """Restore the chosen parts. The caller has verified that world and auth are stopped."""
@@ -272,6 +310,11 @@ def run_restore(cfg: ServerConfig, mysql_dir: Path | None, archive: Path, option
                         shutil.copyfileobj(src, dst, 1024 * 1024)
                     with sql.open("rb") as f:
                         _run_mysql_tool([str(client), "--default-character-set=utf8mb4"], info, stdin=f)
+                    tables = dump_tables(sql)
+                    if tables is None:
+                        log("  [WARN] The dump looks incomplete, so tables that are newer than the backup were kept.")
+                    elif newer := remove_newer_tables(replace(info, database=db_name), tables):
+                        log(f"  Removed tables that the backup doesn't have: {', '.join(newer)}")
                 finally:
                     shutil.rmtree(work, ignore_errors=True)
                 log(f"  ✓ {db_name}")

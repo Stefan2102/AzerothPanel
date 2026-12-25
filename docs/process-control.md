@@ -56,15 +56,21 @@ authserver (Ctrl-Break). No console or GM command access for external processes.
 ## Rules enforced by `ServerManager`
 - Start order MySQL → auth → world; each waits until its port accepts connections.
 - Refuses to start if the port is already taken, or auth/world while MySQL is unreachable.
-- Refuses to start auth/world while a job replaces what they use: a deploy step, a restore, or (world only)
-  a client data job (`start_guard`, set in `app.py`). Those jobs check only at their start that the servers
+- Refuses to start auth/world while a job replaces what they use: a deploy step, a restore, Database setup, or
+  (world only) a client data job (`start_guard`, set in `app.py`). Those jobs check only at their start that the servers
   are stopped, so this closes the gap while they run.
 - Stop is disabled while a service is still starting: the start is the running lifecycle job, and worldserver
   can't take `server shutdown` before it has loaded. Force kill stays available.
-- Refuses to stop MySQL while auth or world is up.
+- Refuses to stop MySQL while auth or world is up, or while a backup or restore of databases, an SQL import or
+  Database setup uses it (`stop_guard`).
 - One lifecycle job at a time; stop timeouts never escalate to a kill — the user decides (Force kill).
 - Panel shutdown (stop.bat or the sidebar button) stops everything the panel started in safe order
   before exiting. If the panel owns MySQL, external auth/world are stopped too (they depend on it).
-  Closing a pseudo console kills what is attached, so this must happen first.
+  Closing a pseudo console kills what is attached, so this must happen first: the panel waits
+  until each server has ended, however long it takes. `data\panel.log` shows which one it waits for; if one hangs,
+  end that server in the Task Manager.
+- Before that, a running backup, restore or SQL import finishes (stopping halfway would leave a database half
+  filled). A running build, clone, module, client data or Database setup job is cancelled.
+- `start.bat` and `stop.bat` wait for a panel that is still stopping (`__main__._panel_process`).
 - If the panel process is killed (e.g. Task Manager), Windows closes the pseudo consoles and the
   servers get a console-close event — avoid; use stop.bat.

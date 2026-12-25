@@ -128,6 +128,9 @@ class JobStore:
 
     def delete_job(self, job_id: int) -> None:
         with self._lock:
+            job = self._find(job_id)
+            if job and job["status"] == "running":       # other jobs and the servers look at this record
+                raise JobError("This job is still running.")
             self._state["jobs"] = [j for j in self._state["jobs"] if j["id"] != job_id]
             self._save()
         if self._log_dir:
@@ -293,3 +296,8 @@ class JobSlot:
                 await asyncio.wait_for(self.task, timeout)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 pass
+
+    async def drain(self) -> None:
+        """Panel is exiting: let the running job finish. For jobs that would leave something half done."""
+        if self.busy():
+            await asyncio.wait([self.task])
