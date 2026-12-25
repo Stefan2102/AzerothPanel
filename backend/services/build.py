@@ -396,8 +396,12 @@ class BuildJob:
         if not self.state["projects_total"]:
             projects, files = await asyncio.to_thread(count_work, plan.build)
             self._set(projects_total=projects, files_total=files)
-        args = [str(plan.cmake), "--build", str(plan.build), "--config", self.opts["config"],
-                "--parallel", str(self.opts["jobs"]), "--", "/nodeReuse:false", "/nologo", "/v:minimal"]
+        # --parallel only limits how many projects build at once. The core compiles with /MP, so each of them would start
+        # a compiler per CPU thread. These properties make all projects share one limit.
+        jobs = str(self.opts["jobs"])
+        args = [str(plan.cmake), "--build", str(plan.build), "--config", self.opts["config"], "--parallel", jobs,
+                "--", "/nodeReuse:false", "/nologo", "/v:minimal",
+                "/p:UseMultiToolTask=true", "/p:EnforceProcessCountAcrossBuilds=true", f"/p:CL_MPCount={jobs}"]
         if await self._exec(args, track=True) != 0:
             raise JobError(f"Compiling failed with {len(self._errors)} error(s). The lines marked as errors in the log say why.")
 

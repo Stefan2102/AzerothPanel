@@ -77,7 +77,9 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
   - Parallel jobs: `os.cpu_count()` of the PC the panel runs on (logical threads, e.g. 16 on an 8-core CPU with
     SMT), so each PC gets its own number; the page shows it in the hint (`cpu_threads` in `GET /api/build/toolchain`).
     Once a build ran, the used value is remembered like the other options. There is no "0 = auto": the value is
-    always passed to `--parallel`.
+    always passed to `--parallel` (projects at once) and `CL_MPCount`.
+    - The core compiles with `/MP`, so `--parallel` alone would let every project start a compiler per CPU thread.
+      `UseMultiToolTask` + `EnforceProcessCountAcrossBuilds` make all projects share the `CL_MPCount` limit.
   - Clean build, deploy when done.
   - The first values come from the existing build cache. The last used options are saved in
     `settings.build_options`.
@@ -102,7 +104,8 @@ optional extra buttons (`more_links`, e.g. VS Build Tools); the notes carry no l
        `CMakeCache.txt` and `CMakeFiles` are deleted first (no mixed versions). "Clean build" deletes the
        whole build folder, but only if it contains a `CMakeCache.txt`.
   2. **Build:**
-     - Command: `cmake --build build --config <cfg> --parallel <n> -- /nodeReuse:false /nologo /v:minimal`.
+     - Command: `cmake --build build --config <cfg> --parallel <n> -- /nodeReuse:false /nologo /v:minimal
+       /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true /p:CL_MPCount=<n>`.
      - Progress of a fresh build (no cache before, clean, or toolchain changed) is compiled source files
        (cl prints each file name). An incremental build counts finished projects (`x.vcxproj -> file`
        lines). The totals come from the non-Utility `.vcxproj` files and their `<ClCompile>` items,
